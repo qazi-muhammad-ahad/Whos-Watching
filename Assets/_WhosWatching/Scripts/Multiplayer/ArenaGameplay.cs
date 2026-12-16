@@ -37,7 +37,11 @@ namespace WhosWatching
         public NetworkList<ArenaCrate> Crates;
         readonly Dictionary<ulong, int> workTargets = new();
         readonly List<Transform> boxes = new(), markers = new();
-        Material visualMaterial;
+        Material visualMaterial, glowMaterial;
+        // Station highlighting: glowing floor pad + light beam + point light per checkpoint
+        readonly List<Renderer> stationPads = new(), stationBeams = new();
+        readonly List<Light> stationLights = new();
+        readonly List<float> stationSizes = new();
         public const float Reach = 2.8f;
         void Awake() { Instance = this; Completed = new(); Crates = new(); }
         public override void OnDestroy() { if (Instance == this) Instance = null; base.OnDestroy(); }
@@ -50,8 +54,13 @@ namespace WhosWatching
         {
             foreach (var t in boxes) if (t) Destroy(t.gameObject);
             foreach (var t in markers) if (t) Destroy(t.gameObject);
+            foreach (var r in stationPads) if (r) Destroy(r.gameObject);
+            foreach (var r in stationBeams) if (r) Destroy(r.gameObject);
+            foreach (var l in stationLights) if (l) Destroy(l.gameObject);
             boxes.Clear(); markers.Clear();
+            stationPads.Clear(); stationBeams.Clear(); stationLights.Clear(); stationSizes.Clear();
             if (visualMaterial) Destroy(visualMaterial);
+            if (glowMaterial) Destroy(glowMaterial);
         }
         public void ResetRound()
         {
@@ -223,6 +232,119 @@ namespace WhosWatching
                 marker.transform.position = Checkpoints[i].position + Vector3.up * (i == FinalCheckpoint ? 0.52f : 0.12f);
                 markers.Add(marker.transform);
             }
+            MakeStationHighlights();
+        }
+
+        // Transparent glow material (URP Unlit if available, Lit + emission otherwise).
+        static Material MakeGlowMaterial()
+        {
+            var shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Universal Render Pipeline/Lit");
+            var m = new Material(shader) { renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent };
+            m.SetFloat("_Surface", 1); m.SetFloat("_Blend", 0);
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0); m.SetFloat("_Cull", 0);
+            m.SetOverrideTag("RenderType", "Transparent");
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.EnableKeyword("_EMISSION");
+            return m;
+        }
+
+        void MakeStationHighlights()
+        {
+            glowMaterial = MakeGlowMaterial();
+            for (int i = 0; i < Checkpoints.Length; i++)
+            {
+                var cp = Checkpoints[i];
+                // Size the glow to the authored platform (fallback 2.4m)
+                float size = 0;
+                foreach (var r in cp.GetComponentsInChildren<Renderer>())
+                    size = Mathf.Max(size, Mathf.Min(r.bounds.size.x, r.bounds.size.z));
+                if (size < 0.5f || size > 12f) size = 2.4f;
+                stationSizes.Add(size);
+
+                var pad = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                pad.name = "Station glow pad " + i; pad.transform.SetParent(transform);
+                Destroy(pad.GetComponent<Collider>());
+                pad.transform.position = cp.position + Vector3.up * (i == FinalCheckpoint ? 0.48f : 0.06f);
+                pad.transform.localScale = new Vector3(size * 1.05f, 0.02f, size * 1.05f);
+                var padR = pad.GetComponent<Renderer>();
+                padR.sharedMaterial = glowMaterial; padR.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; padR.receiveShadows = false;
+                stationPads.Add(padR);
+
+                var beam = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                beam.name = "Station light beam " + i; beam.transform.SetParent(transform);
+                Destroy(beam.GetComponent<Collider>());
+                var beamR = beam.GetComponent<Renderer>();
+                beamR.sharedMaterial = glowMaterial; beamR.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; beamR.receiveShadows = false;
+                stationBeams.Add(beamR);
+
+                var lightGo = new GameObject("Station light " + i);
+                lightGo.transform.SetParent(transform);
+                lightGo.transform.position = cp.position + Vector3.up * 1.6f;
+                var light = lightGo.AddComponent<Light>();
+                light.type = LightType.Point; light.shadows = LightShadows.None;
+                light.range = size * 2.6f;
+                stationLights.Add(light);
+            }
+        }
+
+        void UpdateStationHighlights()
+        {
+            if (stationPads.Count != Checkpoints.Length || Completed.Count != Checkpoints.Length) return;
+            var session = NetworkGameManager.Instance;
+            var local = session && session.Network.LocalClient?.PlayerObject
+                ? session.Network.LocalClient.PlayerObject.GetComponent<NetworkPlayer>() : null;
+            bool hasTeam = local && local.Team.Value != TeamId.None;
+            bool carrying = local && Carrying(local) >= 0;
+            var block = new MaterialPropertyBlock();
+            float t = Time.time;
+
+            for (int i = 0; i < stationPads.Count; i++)
+            {
+                bool final = i == FinalCheckpoint;
+                Color color = final ? new Color(1f, 0.78f, 0.18f) : TeamLobby.Instance.Color(Teams[i]);
+
+                // 1 = "go here": own-team station still needing a crate, or the unlocked crown
+                // 0.5 = visible but not your job right now; 0.25 = done / locked
+                float level;
+                if (final) level = hasTeam && FinalUnlocked(local.Team.Value) ? 1f : 0.25f;
+                else if (!hasTeam) level = Completed[i] ? 0.4f : 0.7f;
+                else if (Teams[i] == local.Team.Value) level = Completed[i] ? 0.35f : 1f;
+                else level = Completed[i] ? 0.6f : 0.3f; // completed enemy stations can be sabotaged
+
+                float pulse = 0.5f + 0.5f * Mathf.Sin(t * (level >= 1f ? 4f : 2f) + i);
+                bool strong = level >= 1f;
+                float boost = strong && carrying ? 1.35f : 1f;
+
+                // Glowing floor pad
+                block.Clear();
+                Color padCol = Color.Lerp(color, Color.white, 0.2f);
+                padCol.a = Mathf.Clamp01((0.25f + 0.35f * level + (strong ? 0.15f * pulse : 0f)) * boost);
+                block.SetColor("_BaseColor", padCol);
+                block.SetColor("_EmissionColor", color * (1.5f * level));
+                stationPads[i].SetPropertyBlock(block);
+
+                // Vertical light beam ("go here" stations get a tall pulsing beam)
+                float size = stationSizes[i];
+                float height = strong ? (carrying ? 9f : 6f) : 2.2f * level;
+                var beam = stationBeams[i];
+                beam.gameObject.SetActive(level > 0.3f && TeamLobby.GameplayAllowed);
+                beam.transform.localScale = new Vector3(size * 0.55f, height * 0.5f, size * 0.55f);
+                beam.transform.position = Checkpoints[i].position + Vector3.up * ((final ? 0.5f : 0.08f) + height * 0.5f);
+                block.Clear();
+                Color beamCol = Color.Lerp(color, Color.white, 0.35f);
+                beamCol.a = (strong ? 0.16f + 0.12f * pulse : 0.08f) * boost;
+                block.SetColor("_BaseColor", beamCol);
+                block.SetColor("_EmissionColor", color * level);
+                beam.SetPropertyBlock(block);
+
+                // Real light so the platform and its surroundings are lit up
+                var light = stationLights[i];
+                light.color = color;
+                light.intensity = (strong ? 3.5f + 1.5f * pulse : 1.2f * level) * boost;
+                light.enabled = level > 0.3f;
+            }
         }
         void Update()
         {
@@ -248,6 +370,7 @@ namespace WhosWatching
                 float pulse = Completed[i] ? 1 : 0.94f + Mathf.Sin(Time.time * 3 + i) * 0.06f;
                 markers[i].localScale = new Vector3(pulse, Completed[i] ? 0.24f : 0.035f, pulse);
             }
+            UpdateStationHighlights();
         }
         public string Score(TeamId team)
         {

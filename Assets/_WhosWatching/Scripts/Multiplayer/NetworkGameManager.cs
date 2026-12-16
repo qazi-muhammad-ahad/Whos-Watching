@@ -33,7 +33,14 @@ namespace WhosWatching
         string relayJoinCode = "";
         string inputRelayCode = "";
         bool usingRelay = false;
-        int networkModeTab = 0; // 0 = Online Room Code (Relay), 1 = Direct IP / Server
+
+        // Play flow: one decision per page.
+        // Step 1: LAN party or Online party → Step 2: Create or Join → Step 3: details & go.
+        enum PartyMode { None, Lan, Online }
+        enum RoomAction { None, Create, Join }
+        PartyMode partyMode = PartyMode.None;
+        RoomAction roomAction = RoomAction.None;
+        string[] lanAddresses;
 
         // 0=Title, 1=Lobby, 2=Settings, 3=HowToPlay
         int screen = 0;
@@ -317,17 +324,55 @@ namespace WhosWatching
             var local = Network.LocalClient?.PlayerObject?.GetComponent<NetworkPlayer>();
             if (local && local.View) local.View.gameObject.SetActive(TeamLobby.GameplayAllowed);
 
-            // Escape returns to Title screen when not in active match
+            // Escape steps back one page when not in an active match
             if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
             {
                 var lobby = TeamLobby.Instance;
                 bool inMatch = lobby && lobby.IsSpawned && lobby.Playing.Value;
                 if (!inMatch && screen != 0)
                 {
-                    if (screen == 1 && (Network.IsListening || connecting || isPreparingRelay)) Stop();
-                    screen = 0;
+                    if (screen == 1 && (Network.IsListening || connecting)) Stop();
+                    else if (screen == 1) StepBack();
+                    else screen = 0;
                 }
             }
+        }
+
+        bool InSession => Network.IsListening || connecting || stopping;
+
+        void StepBack()
+        {
+            if (isPreparingRelay) return;
+            if (Status != "Offline") Status = "Offline";
+            if (roomAction != RoomAction.None) roomAction = RoomAction.None;
+            else if (partyMode != PartyMode.None) partyMode = PartyMode.None;
+            else screen = 0;
+        }
+
+        static string[] FindLanAddresses()
+        {
+            var preferred = new List<string>();
+            var others = new List<string>();
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    var props = ni.GetIPProperties();
+                    bool hasGateway = props.GatewayAddresses.Count > 0;
+                    foreach (var ua in props.UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                        string ip = ua.Address.ToString();
+                        if (ip.StartsWith("127.") || ip.StartsWith("169.254.")) continue;
+                        (hasGateway ? preferred : others).Add(ip);
+                    }
+                }
+            }
+            catch (Exception ex) { Debug.LogWarning("LAN address lookup failed: " + ex.Message); }
+            preferred.AddRange(others);
+            return preferred.Count > 0 ? preferred.ToArray() : new[] { "127.0.0.1" };
         }
 
         // ═══════════════════════════════════════════════════
@@ -370,85 +415,73 @@ namespace WhosWatching
         void DrawTitle()
         {
             float W = GameUI.Width, H = GameUI.Height;
-            var titleTex = GameUI.TitleScreenTexture;
+            DrawMenuBackdrop(0f);
 
-            if (titleTex != null)
+            if (!GameUI.TitleScreenTexture)
             {
-                // Fit 1024:571 aspect ratio seamlessly across screen
-                float targetAspect = 1024f / 571f;
-                float screenAspect = W / H;
-                Rect bgRect;
-                if (screenAspect > targetAspect)
-                {
-                    float bh = W / targetAspect;
-                    bgRect = new Rect(0, (H - bh) * 0.5f, W, bh);
-                }
-                else
-                {
-                    float bw = H * targetAspect;
-                    bgRect = new Rect((W - bw) * 0.5f, 0, bw, H);
-                }
-
-                // Render the exact artwork from reference image
-                GUI.DrawTexture(bgRect, titleTex, ScaleMode.StretchToFill);
-
-                // Precise button locations from 1024x571 source image:
-                // START GAME:   (192, 448) -> w: 201, h: 97
-                // SETTINGS:     (400, 448) -> w: 226, h: 97
-                // HOW TO PLAY:  (632, 448) -> w: 216, h: 97
-                Rect rStart = new Rect(bgRect.x + bgRect.width * (192f / 1024f),
-                                       bgRect.y + bgRect.height * (448f / 571f),
-                                       bgRect.width * (201f / 1024f),
-                                       bgRect.height * (97f / 571f));
-
-                Rect rSettings = new Rect(bgRect.x + bgRect.width * (400f / 1024f),
-                                          bgRect.y + bgRect.height * (448f / 571f),
-                                          bgRect.width * (226f / 1024f),
-                                          bgRect.height * (97f / 571f));
-
-                Rect rHow = new Rect(bgRect.x + bgRect.width * (632f / 1024f),
-                                     bgRect.y + bgRect.height * (448f / 571f),
-                                     bgRect.width * (216f / 1024f),
-                                     bgRect.height * (97f / 571f));
-
-                if (GameUI.DrawTitleButton(rStart, GameUI.BtnStartTexture, new Color(0.2f, 0.7f, 1f)))
-                    screen = 1;
-
-                if (GameUI.DrawTitleButton(rSettings, GameUI.BtnSettingsTexture, new Color(1f, 0.45f, 0.2f)))
-                    screen = 2;
-
-                if (GameUI.DrawTitleButton(rHow, GameUI.BtnHowTexture, new Color(0.25f, 0.85f, 0.95f)))
-                    screen = 3;
+                // Fallback if the artwork is missing: logo + tagline
+                GameUI.DrawLogo(new Rect(W * 0.5f - 260, H * 0.08f, 520, 150), true);
+                GUI.Label(new Rect(0, H * 0.08f + 158, W, 26), "WATCH YOUR BACK. STEAL THEIR STACK.", GameUI.Subtitle);
             }
-            else
+
+            // Soft shade along the bottom so the buttons read clearly over the bright floor
+            for (int i = 0; i < 8; i++)
+                GameUI.Fill(new Rect(0, H - 190 + i * 24, W, 24), new Color(0.01f, 0.02f, 0.06f, 0.06f * (i + 1)), false);
+
+            // Three sprite buttons, sized from each sprite's own aspect ratio
+            Texture2D[] tex = { GameUI.BtnStartTexture, GameUI.BtnSettingsTexture, GameUI.BtnHowTexture };
+            string[] fallback = { "START GAME", "SETTINGS", "HOW TO PLAY" };
+            Color[] glow = { new(0.2f, 0.7f, 1f), new(1f, 0.45f, 0.2f), new(0.6f, 0.85f, 1f) };
+            float bh = 104, gap = 34, total = 0;
+            var widths = new float[3];
+            for (int i = 0; i < 3; i++)
             {
-                // Fallback procedural title screen
-                GameUI.Fill(new Rect(0, H * 0.55f, W, H * 0.45f), new Color(0f, 0f, 0f, 0.35f), false);
-                float logoW = 520, logoH = 150;
-                float logoX = W * 0.5f - logoW * 0.5f;
-                float logoY = H * 0.08f;
-                GameUI.DrawLogo(new Rect(logoX, logoY, logoW, logoH), true);
-                GUI.Label(new Rect(0, logoY + logoH + 8, W, 26), "WATCH YOUR BACK. STEAL THEIR STACK.", GameUI.Subtitle);
-
-                float btnW = 280, btnH = 74, gap = 24;
-                float totalW = btnW * 3 + gap * 2;
-                float bx = W * 0.5f - totalW * 0.5f;
-                float by = H - btnH - 55;
-
-                if (GameUI.MenuButton(new Rect(bx, by, btnW, btnH), "\u0398", "START\nGAME", GameUI.HotOrange))
-                    screen = 1;
-                if (GameUI.MenuButton(new Rect(bx + btnW + gap, by, btnW, btnH), "\u2699", "SETTINGS", GameUI.NeonBlue))
-                    screen = 2;
-                if (GameUI.MenuButton(new Rect(bx + (btnW + gap) * 2, by, btnW, btnH), "?", "HOW TO\nPLAY", GameUI.Mint))
-                    screen = 3;
+                widths[i] = tex[i] ? bh * tex[i].width / tex[i].height : 250;
+                total += widths[i] + (i > 0 ? gap : 0);
+            }
+            float bx = W * 0.5f - total * 0.5f, by = H - bh - 44;
+            for (int i = 0; i < 3; i++)
+            {
+                if (GameUI.DrawTitleButton(new Rect(bx, by, widths[i], bh), tex[i], glow[i], fallback[i]))
+                    OpenScreen(i + 1);
+                bx += widths[i] + gap;
             }
 
             // Keyboard navigation shortcuts
             if (Keyboard.current != null)
             {
                 if (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.spaceKey.wasPressedThisFrame)
-                    screen = 1;
+                    OpenScreen(1);
             }
+        }
+
+        void OpenScreen(int target)
+        {
+            if (target == 1 && !InSession && !isPreparingRelay)
+            {
+                // Always start the play flow from the first choice
+                partyMode = PartyMode.None;
+                roomAction = RoomAction.None;
+                if (Status != "Offline") Status = "Offline";
+            }
+            screen = target;
+        }
+
+        // Full-screen title artwork, cover-fitted (no stretching) with an optional dark tint.
+        void DrawMenuBackdrop(float tint)
+        {
+            float W = GameUI.Width, H = GameUI.Height;
+            var bg = GameUI.TitleScreenTexture;
+            if (bg)
+            {
+                float aspect = bg.width / (float)bg.height;
+                Rect r = W / H > aspect
+                    ? new Rect(0, (H - W / aspect) * 0.5f, W, W / aspect)
+                    : new Rect((W - H * aspect) * 0.5f, 0, H * aspect, H);
+                GUI.DrawTexture(r, bg, ScaleMode.StretchToFill);
+            }
+            else GameUI.Fill(new Rect(0, 0, W, H), new Color(0.02f, 0.03f, 0.08f), false);
+            if (tint > 0) GameUI.Fill(new Rect(0, 0, W, H), new Color(0.01f, 0.02f, 0.05f, tint), false);
         }
 
         // ═══════════════════════════════════════════════════
@@ -458,16 +491,20 @@ namespace WhosWatching
         {
             float W = GameUI.Width, H = GameUI.Height;
 
+            // Before a session exists: the step-by-step play flow (one decision per page)
+            if (!InSession)
+            {
+                DrawPlayFlow();
+                return;
+            }
+
             // 1. Live 3D Scene Backdrop: Subtle cinematic vignette so 3D arena is fully visible
             GameUI.Fill(new Rect(0, 0, W, H), new Color(0.015f, 0.025f, 0.05f, 0.65f), false);
 
             // 2. Top Header Bar:
             // Back button in top-left
             if (GameUI.ModernButton(new Rect(28, 16, 120, 42), "<  BACK", GameUI.PanelLight))
-            {
-                if (!Network.IsListening && !connecting && !stopping) screen = 0;
-                else Stop();
-            }
+                Stop();
 
             // Clean centered logo at top center
             GameUI.DrawLogo(new Rect(W * 0.5f - 160, 10, 320, 52), false);
@@ -494,7 +531,7 @@ namespace WhosWatching
             }
             else
             {
-                GUI.Label(new Rect(rStat.x + 32, rStat.y + 9, rStat.width - 36, 20), Network.IsListening ? "DIRECT / LAN" : "ONLINE MULTIPLAYER", statStyle);
+                GUI.Label(new Rect(rStat.x + 32, rStat.y + 9, rStat.width - 36, 20), usingRelay ? "ONLINE PARTY" : "LAN PARTY", statStyle);
             }
 
             // 3. Two Main Modern Glass Cards (Left: Session / Crew, Right: Objectives & Roster)
@@ -506,14 +543,7 @@ namespace WhosWatching
             float panelY = 74;
             float panelH = H - panelY - 48;
 
-            if (!Network.IsListening && !connecting && !stopping)
-            {
-                DrawPreSessionLobby(leftX, colW, rightX, colW, panelY, panelH);
-            }
-            else
-            {
-                DrawConnectedPanels(lobby, local, leftX, colW, rightX, colW, panelY, panelH);
-            }
+            DrawConnectedPanels(lobby, local, leftX, colW, rightX, colW, panelY, panelH);
 
             // 4. Bottom Controls Strip
             float footerY = H - 32;
@@ -523,218 +553,189 @@ namespace WhosWatching
                 GameUI.Center);
         }
 
-        void DrawPreSessionLobby(float lx, float lw, float rx, float rw, float py, float ph)
+        // ═══════════════════════════════════════════════════
+        //  PLAY FLOW — one decision per page
+        //   Step 1: LAN PARTY  or  ONLINE PARTY
+        //   Step 2: CREATE ROOM  or  JOIN ROOM
+        //   Step 3: enter details & go
+        // ═══════════════════════════════════════════════════
+        void DrawPlayFlow()
         {
-            // ── LEFT PANEL: SESSION DEPLOYMENT ──
-            GameUI.ModernPanel(new Rect(lx, py, lw, ph), GameUI.HotOrange);
+            float W = GameUI.Width, H = GameUI.Height;
+            DrawMenuBackdrop(0.62f);
 
-            float cx = lx + 28;
-            float cw = lw - 56;
-            float cy = py + 22;
+            if (GameUI.ChunkyButton(new Rect(28, 20, 140, 52), "<  BACK", GameUI.ChunkySteel, 18, !isPreparingRelay))
+                StepBack();
 
-            // Header
-            GUI.Label(new Rect(cx, cy, cw, 20), "OPERATIVE DEPLOYMENT", GameUI.Overline); cy += 24;
-            GUI.Label(new Rect(cx, cy, cw, 28), "START A SESSION", GameUI.Heading); cy += 32;
-            GUI.Label(new Rect(cx, cy, cw, 20), "Choose your hero and host or connect to a LAN server.", GameUI.Small); cy += 32;
+            int step = partyMode == PartyMode.None ? 1 : roomAction == RoomAction.None ? 2 : 3;
+            DrawStepTracker(W * 0.5f, 84, step);
 
-            // Status notice (if connecting or error)
-            if (!string.IsNullOrEmpty(Status) && Status != "Offline" && Status != "Left session.")
+            switch (step)
             {
-                GameUI.Fill(new Rect(cx, cy, cw, 28), new Color(0.9f, 0.35f, 0.1f, 0.22f), false);
-                GameUI.Fill(new Rect(cx, cy, 3, 28), GameUI.HotOrange, false);
-                GUI.Label(new Rect(cx + 10, cy + 4, cw - 20, 22), Status, GameUI.BoldLabel);
-                cy += 36;
+                case 1: DrawPartyChoice(W, H); break;
+                case 2: DrawRoomChoice(W, H); break;
+                default: DrawRoomDetails(W, H); break;
             }
 
-            // Section 1: YOUR IDENTITY
-            GUI.Label(new Rect(cx, cy, cw, 20), "1. YOUR IDENTITY", GameUI.Overline); cy += 24;
+            GUI.Label(new Rect(0, H - 30, W, 20), "[ESC] GO BACK", GameUI.Tagline);
+        }
 
-            // Player Name Field
-            Rect rName = new Rect(cx, cy, cw, 40);
-            GameUI.Fill(new Rect(rName.x + 1, rName.y + 1, rName.width, rName.height), new Color(0, 0, 0, 0.45f), false);
-            GameUI.Fill(rName, new Color(0.02f, 0.04f, 0.08f, 0.95f), false);
-            Color inBorder = new Color(0.2f, 0.35f, 0.5f, 0.45f);
-            GameUI.Fill(new Rect(rName.x, rName.y, rName.width, 1), inBorder, false);
-            GameUI.Fill(new Rect(rName.x, rName.yMax - 1, rName.width, 1), inBorder, false);
-            GameUI.Fill(new Rect(rName.x, rName.y, 1, rName.height), inBorder, false);
-            GameUI.Fill(new Rect(rName.xMax - 1, rName.y, 1, rName.height), inBorder, false);
+        void DrawStepTracker(float centerX, float y, int step)
+        {
+            string party = partyMode == PartyMode.Lan ? "LAN PARTY" : partyMode == PartyMode.Online ? "ONLINE PARTY" : "PARTY TYPE";
+            string room = roomAction == RoomAction.Create ? "CREATE ROOM" : roomAction == RoomAction.Join ? "JOIN ROOM" : "CREATE OR JOIN";
+            string[] labels = { "1  " + party, "2  " + room, "3  GO!" };
+            float pillW = 210, pillH = 44, gap = 36; // pillH ≥ 2 × chunky 9-slice border
+            float x = centerX - (pillW * 3 + gap * 2) * 0.5f;
+            var style = new GUIStyle(GameUI.Center) { fontSize = 14, fontStyle = FontStyle.Bold };
+            for (int i = 0; i < 3; i++)
+            {
+                Rect r = new Rect(x + i * (pillW + gap), y, pillW, pillH);
+                bool current = i + 1 == step, done = i + 1 < step;
+                GameUI.ChunkyBox(r, current ? GameUI.ChunkyBlue : done ? GameUI.ChunkyTeal : GameUI.ChunkyDark);
+                GameUI.OutlinedLabel(new Rect(r.x, r.y - 2, r.width, r.height), labels[i], style,
+                    current || done ? Color.white : GameUI.Muted, GameUI.TextOutline, 1.5f);
+                if (i < 2)
+                    GUI.Label(new Rect(r.xMax, y, gap, pillH), "›", new GUIStyle(GameUI.Display) { fontSize = 26 });
+            }
+        }
 
-            var oldBg = GUI.backgroundColor;
-            GUI.backgroundColor = Color.clear;
-            string newName = GUI.TextField(new Rect(rName.x + 12, rName.y + 7, rName.width - 24, 26), PlayerName, 20, GameUI.ModernInput);
+        void DrawFlowHeading(float W, float y, string title, string subtitle)
+        {
+            var ts = new GUIStyle(GameUI.Display) { fontSize = 38 };
+            GameUI.OutlinedLabel(new Rect(0, y, W, 50), title, ts, Color.white, GameUI.TextOutline, 3f);
+            GUI.Label(new Rect(0, y + 50, W, 26), subtitle, new GUIStyle(GameUI.Subtitle) { fontSize = 17, fontStyle = FontStyle.Normal });
+        }
+
+        void DrawPartyChoice(float W, float H)
+        {
+            DrawFlowHeading(W, 140, "HOW DO YOU WANT TO PLAY?", "Pick where your friends are.");
+            float cw = 400, ch = 270, gap = 48;
+            float x = W * 0.5f - cw - gap * 0.5f, y = 240;
+            if (GameUI.ChoiceCard(new Rect(x, y, cw, ch), "SAME PLACE", "LAN PARTY",
+                    "Everyone is on the same Wi-Fi or local network.\n\nFastest connection. No internet needed.", GameUI.ChunkyOrange))
+                partyMode = PartyMode.Lan;
+            if (GameUI.ChoiceCard(new Rect(x + cw + gap, y, cw, ch), "ANYWHERE", "ONLINE PARTY",
+                    "Play with friends over the internet.\n\nShare a short room code. No IP addresses.", GameUI.ChunkyBlue))
+                partyMode = PartyMode.Online;
+        }
+
+        void DrawRoomChoice(float W, float H)
+        {
+            bool lan = partyMode == PartyMode.Lan;
+            DrawFlowHeading(W, 140, lan ? "LAN PARTY" : "ONLINE PARTY", "Are you starting the room, or joining a friend?");
+            float cw = 400, ch = 270, gap = 48;
+            float x = W * 0.5f - cw - gap * 0.5f, y = 240;
+            if (GameUI.ChoiceCard(new Rect(x, y, cw, ch), "I'M THE HOST", "CREATE ROOM",
+                    lan ? "Start a room on this computer.\n\nFriends join using the address we show you."
+                        : "Start a new online room.\n\nYou'll get a room code to send to your friends.",
+                    GameUI.ChunkyBlue))
+            {
+                roomAction = RoomAction.Create;
+                if (lan) lanAddresses = FindLanAddresses();
+            }
+            if (GameUI.ChoiceCard(new Rect(x + cw + gap, y, cw, ch), "MY FRIEND HOSTS", "JOIN ROOM",
+                    lan ? "Join a room on your network.\n\nYou'll need the host's address."
+                        : "Join a friend's online room.\n\nYou'll need their room code.",
+                    GameUI.ChunkyTeal))
+                roomAction = RoomAction.Join;
+        }
+
+        void DrawRoomDetails(float W, float H)
+        {
+            bool lan = partyMode == PartyMode.Lan, create = roomAction == RoomAction.Create;
+            string title = create ? (lan ? "CREATE A LAN ROOM" : "CREATE AN ONLINE ROOM")
+                                  : (lan ? "JOIN A LAN ROOM" : "JOIN AN ONLINE ROOM");
+            DrawFlowHeading(W, 136, title, create ? "Enter your name, then create the room." : "Enter your name and where to join.");
+
+            float pw = 640, ph = 300;
+            float px = W * 0.5f - pw * 0.5f, py = 222;
+            GameUI.ChunkyBox(new Rect(px, py, pw, ph), GameUI.ChunkyDark);
+            float cx = px + 40, cw = pw - 80, cy = py + 30;
+
+            // Your name (shared by every path)
+            GUI.Label(new Rect(cx, cy, cw, 20), "YOUR NAME", GameUI.Overline); cy += 24;
+            string newName = GameUI.ChunkyField(new Rect(cx, cy, cw, 50), PlayerName, 20);
             if (newName != PlayerName)
             {
                 PlayerName = newName;
                 PlayerPrefs.SetString("WW.PlayerName", NetworkPlayer.CleanName(newName));
             }
-            GUI.backgroundColor = oldBg;
-            cy += 50;
+            cy += 70;
 
-            // Section 2: Choose Character
-            GUI.Label(new Rect(cx, cy, cw, 20), "2. SELECT YOUR HERO", GameUI.Overline); cy += 24;
-            float btnCharW = (cw - 14) * 0.5f;
-            Rect rDevil = new Rect(cx, cy, btnCharW, 58);
-            Rect rGhost = new Rect(cx + btnCharW + 14, cy, btnCharW, 58);
+            bool busy = isPreparingRelay;
+            string goLabel;
+            Action go;
 
-            if (GameUI.CharacterCard(rDevil, "DEVIL (SPEEDY)", "+Speed & Dash Burst", GameUI.HotOrange, SelectedCharacter == CharacterId.Devil))
+            if (lan && create)
             {
-                SelectedCharacter = CharacterId.Devil;
-                PlayerPrefs.SetInt("WW.SelectedChar", (int)SelectedCharacter);
+                lanAddresses ??= FindLanAddresses();
+                GUI.Label(new Rect(cx, cy, cw, 20), "FRIENDS JOIN WITH THIS ADDRESS", GameUI.Overline); cy += 24;
+                Rect box = new Rect(cx, cy, cw, 62);
+                GameUI.ChunkyBox(box, new Color(0.05f, 0.16f, 0.30f, 0.95f));
+                var addr = new GUIStyle(GameUI.Display) { fontSize = 26 };
+                GameUI.OutlinedLabel(new Rect(box.x, box.y - 2, box.width, box.height),
+                    $"{lanAddresses[0]}  :  {port}", addr, GameUI.Mint, GameUI.TextOutline, 2f);
+                cy += 70;
+                string more = lanAddresses.Length > 1 ? $"  (other adapters: {string.Join(", ", lanAddresses, 1, Mathf.Min(2, lanAddresses.Length - 1))})" : "";
+                GUI.Label(new Rect(cx, cy, cw, 20), "Must be on the same Wi-Fi / network." + more, GameUI.Small);
+                cy += 34;
+                goLabel = "CREATE LAN ROOM";
+                go = () => StartSession(true);
             }
-
-            if (GameUI.CharacterCard(rGhost, "GHOST (FLOATY)", "+Floaty High Jump", GameUI.Mint, SelectedCharacter == CharacterId.Ghost))
+            else if (lan)
             {
-                SelectedCharacter = CharacterId.Ghost;
-                PlayerPrefs.SetInt("WW.SelectedChar", (int)SelectedCharacter);
-            }
-            cy += 68;
-
-            // Section 3: Connection Mode Selector
-            GUI.Label(new Rect(cx, cy, cw, 20), "3. CONNECTION MODE", GameUI.Overline); cy += 22;
-            float tabBtnW = (cw - 10) * 0.5f;
-            if (GameUI.ModernButton(new Rect(cx, cy, tabBtnW, 36), "ONLINE ROOM (CODE)", networkModeTab == 0 ? GameUI.Mint : GameUI.PanelLight))
-            {
-                networkModeTab = 0;
-            }
-            if (GameUI.ModernButton(new Rect(cx + tabBtnW + 10, cy, tabBtnW, 36), "DIRECT IP / SERVER", networkModeTab == 1 ? GameUI.Mint : GameUI.PanelLight))
-            {
-                networkModeTab = 1;
-            }
-            cy += 44;
-
-            if (networkModeTab == 0)
-            {
-                // ONLINE RELAY (JOIN CODE) MODE
-                GUI.Label(new Rect(cx, cy, cw, 20), "WORLDWIDE PLAY OVER INTERNET (NO IP NEEDED)", GameUI.Overline); cy += 20;
-
-                Rect rHostRelay = new Rect(cx, cy, cw, 42);
-                string hostBtnText = isPreparingRelay ? "CREATING ROOM..." : "CREATE ONLINE ROOM  (GET CODE)";
-                if (GameUI.ModernButton(rHostRelay, hostBtnText, GameUI.HotOrange))
-                {
-                    StartRelayHost();
-                }
-                cy += 50;
-
-                GUI.Label(new Rect(cx, cy, cw, 20), "OR ENTER FRIEND'S ROOM CODE", GameUI.Overline); cy += 20;
-                float pasteBtnW = 64;
-                float codeW = cw * 0.44f;
-                float joinBtnW = cw - codeW - pasteBtnW - 14;
-
-                Rect rCodeBox = new Rect(cx, cy, codeW, 40);
-                GameUI.Fill(rCodeBox, new Color(0.02f, 0.04f, 0.08f, 0.95f), false);
-                GameUI.Fill(new Rect(rCodeBox.x, rCodeBox.y, rCodeBox.width, 1), inBorder, false);
-                GameUI.Fill(new Rect(rCodeBox.x, rCodeBox.yMax - 1, rCodeBox.width, 1), inBorder, false);
-                GameUI.Fill(new Rect(rCodeBox.x, rCodeBox.y, 1, rCodeBox.height), inBorder, false);
-                GameUI.Fill(new Rect(rCodeBox.xMax - 1, rCodeBox.y, 1, rCodeBox.height), inBorder, false);
-
-                var codeInputStyle = new GUIStyle(GameUI.ModernInput) { fontSize = 15, alignment = TextAnchor.MiddleCenter };
-                GUI.backgroundColor = Color.clear;
-                inputRelayCode = GUI.TextField(new Rect(rCodeBox.x + 8, rCodeBox.y + 6, rCodeBox.width - 16, 28), inputRelayCode.ToUpperInvariant(), 8, codeInputStyle);
-                GUI.backgroundColor = oldBg;
-
-                if (GameUI.ModernButton(new Rect(cx + codeW + 6, cy, pasteBtnW, 40), "PASTE", GameUI.PanelLight))
-                {
-                    string clip = GUIUtility.systemCopyBuffer;
-                    if (!string.IsNullOrEmpty(clip))
-                    {
-                        inputRelayCode = clip.Trim().ToUpperInvariant();
-                        if (inputRelayCode.Length > 8) inputRelayCode = inputRelayCode.Substring(0, 8);
-                    }
-                }
-
-                Rect rJoinRelay = new Rect(cx + codeW + pasteBtnW + 12, cy, joinBtnW, 40);
-                string joinBtnText = isPreparingRelay ? "CONNECTING..." : "JOIN ROOM";
-                if (GameUI.ModernButton(rJoinRelay, joinBtnText, GameUI.NeonBlue))
-                {
-                    StartRelayClient(inputRelayCode);
-                }
+                GUI.Label(new Rect(cx, cy, cw, 20), "HOST ADDRESS  (shown on the host's screen)", GameUI.Overline); cy += 24;
+                float portW = 130;
+                address = GameUI.ChunkyField(new Rect(cx, cy, cw - portW - 12, 50), address, 40, 20);
+                port = GameUI.ChunkyField(new Rect(cx + cw - portW, cy, portW, 50), port, 5, 20, TextAnchor.MiddleCenter);
+                cy += 58;
+                GUI.Label(new Rect(cx, cy, cw - portW - 12, 18), "IP address", GameUI.Small);
+                GUI.Label(new Rect(cx + cw - portW, cy, portW, 18), "Port", new GUIStyle(GameUI.Small) { alignment = TextAnchor.MiddleCenter });
                 cy += 46;
+                goLabel = "JOIN LAN ROOM";
+                go = () => StartSession(false);
+            }
+            else if (create)
+            {
+                Rect info = new Rect(cx, cy, cw, 96);
+                GameUI.ChunkyBox(info, new Color(0.05f, 0.16f, 0.30f, 0.95f));
+                var infoStyle = new GUIStyle(GameUI.Subtitle) { fontSize = 17, wordWrap = true };
+                GUI.Label(new Rect(info.x + 24, info.y + 8, info.width - 48, info.height - 16),
+                    "We'll make a private room and give you a 6-character ROOM CODE.\nSend it to your friends so they can join.", infoStyle);
+                cy += 128;
+                goLabel = busy ? "CREATING ROOM..." : "CREATE ONLINE ROOM";
+                go = () => StartRelayHost();
             }
             else
             {
-                // DIRECT IP / DEDICATED SERVER MODE
-                GUI.Label(new Rect(cx, cy, cw, 20), "HOST OR CONNECT TO DEDICATED SERVER / LAN", GameUI.Overline); cy += 20;
-
-                Rect rHost = new Rect(cx, cy, cw, 42);
-                if (GameUI.ModernButton(rHost, "HOST SERVER / LAN", GameUI.HotOrange))
+                GUI.Label(new Rect(cx, cy, cw, 20), "ROOM CODE  (ask the host for it)", GameUI.Overline); cy += 24;
+                float pasteW = 130;
+                inputRelayCode = GameUI.ChunkyField(new Rect(cx, cy, cw - pasteW - 12, 56), inputRelayCode, 8, 28, TextAnchor.MiddleCenter).ToUpperInvariant();
+                if (GameUI.ChunkyButton(new Rect(cx + cw - pasteW, cy, pasteW, 56), "PASTE", GameUI.ChunkySteel, 18))
                 {
-                    StartSession(true);
+                    string clip = (GUIUtility.systemCopyBuffer ?? "").Trim().ToUpperInvariant();
+                    if (clip.Length > 0) inputRelayCode = clip.Length > 8 ? clip.Substring(0, 8) : clip;
                 }
-                cy += 50;
-
-                GUI.Label(new Rect(cx, cy, cw, 20), "SERVER IP / DOMAIN & PORT", GameUI.Overline); cy += 20;
-                float ipW = cw * 0.68f - 8;
-                float portW = cw - ipW - 14;
-
-                Rect rIp = new Rect(cx, cy, ipW, 38);
-                GameUI.Fill(rIp, new Color(0.02f, 0.04f, 0.08f, 0.95f), false);
-                GameUI.Fill(new Rect(rIp.x, rIp.y, rIp.width, 1), inBorder, false);
-                GameUI.Fill(new Rect(rIp.x, rIp.yMax - 1, rIp.width, 1), inBorder, false);
-                GameUI.Fill(new Rect(rIp.x, rIp.y, 1, rIp.height), inBorder, false);
-                GameUI.Fill(new Rect(rIp.xMax - 1, rIp.y, 1, rIp.height), inBorder, false);
-                GUI.backgroundColor = Color.clear;
-                address = GUI.TextField(new Rect(rIp.x + 10, rIp.y + 6, rIp.width - 20, 26), address, 36, GameUI.ModernInput);
-                GUI.backgroundColor = oldBg;
-
-                Rect rPort = new Rect(cx + ipW + 14, cy, portW, 38);
-                GameUI.Fill(rPort, new Color(0.02f, 0.04f, 0.08f, 0.95f), false);
-                GameUI.Fill(new Rect(rPort.x, rPort.y, rPort.width, 1), inBorder, false);
-                GameUI.Fill(new Rect(rPort.x, rPort.yMax - 1, rPort.width, 1), inBorder, false);
-                GameUI.Fill(new Rect(rPort.x, rPort.y, 1, rPort.height), inBorder, false);
-                GameUI.Fill(new Rect(rPort.xMax - 1, rPort.y, 1, rPort.height), inBorder, false);
-                GUI.backgroundColor = Color.clear;
-                port = GUI.TextField(new Rect(rPort.x + 10, rPort.y + 6, rPort.width - 20, 26), port, 8, GameUI.ModernInput);
-                GUI.backgroundColor = oldBg;
-                cy += 46;
-
-                Rect rJoin = new Rect(cx, cy, cw, 42);
-                if (GameUI.ModernButton(rJoin, "JOIN VIA IP / DOMAIN", GameUI.NeonBlue))
-                {
-                    StartSession(false);
-                }
-                cy += 46;
+                cy += 104;
+                goLabel = busy ? "JOINING..." : "JOIN ROOM";
+                go = () => StartRelayClient(inputRelayCode);
             }
 
-            // ── RIGHT PANEL: MATCH OBJECTIVES & INTEL ──
-            GameUI.ModernPanel(new Rect(rx, py, rw, ph), GameUI.Mint);
-
-            float rcx = rx + 28;
-            float rcw = rw - 56;
-            float rcy = py + 22;
-
-            GUI.Label(new Rect(rcx, rcy, rcw, 20), "TACTICAL INTEL", GameUI.Overline); rcy += 24;
-            GUI.Label(new Rect(rcx, rcy, rcw, 28), "MATCH OBJECTIVES", GameUI.Heading); rcy += 32;
-            GUI.Label(new Rect(rcx, rcy, rcw, 20), "Deliver 2 crates to stations then race to the center crown!", GameUI.Small); rcy += 32;
-
-            // 4 Step Cards
-            float stepH = 58, stepGap = 10;
-            DrawStepCard(new Rect(rcx, rcy, rcw, stepH), "01", "WATCH & BOOST", "Stare at allies \u2192 grant 1.8x speed boost!", GameUI.Mint);
-            rcy += stepH + stepGap;
-            DrawStepCard(new Rect(rcx, rcy, rcw, stepH), "02", "DELIVER CRATES", "Pick up [F], carry to base, hold [E] to deposit.", GameUI.Gold);
-            rcy += stepH + stepGap;
-            DrawStepCard(new Rect(rcx, rcy, rcw, stepH), "03", "SABOTAGE RIVALS", "Sneak to enemy stations and hold [E] to sabotage!", GameUI.Coral);
-            rcy += stepH + stepGap;
-            DrawStepCard(new Rect(rcx, rcy, rcw, stepH), "04", "CLAIM THE CROWN", "When 2 crates are in, center crown unlocks. First wins!", GameUI.HotOrange);
-            rcy += stepH + stepGap + 8;
-
-            // HUD Toggle Card
-            Rect rHud = new Rect(rcx, rcy, rcw, 44);
-            string hudText = GameUI.Details ? "HUD MODE: FULL TACTICAL (FULL METERS)" : "HUD MODE: ESSENTIALS (CLEAN SCREEN)";
-            Color hudCol = GameUI.Details ? GameUI.Mint : GameUI.PanelLight;
-            if (GameUI.ModernButton(rHud, hudText, hudCol))
+            // Status / errors from the last attempt
+            if (!string.IsNullOrEmpty(Status) && Status != "Offline" && Status != "Left session.")
             {
-                GameUI.Details = !GameUI.Details;
+                GameUI.Fill(new Rect(cx, cy - 14, cw, 26), new Color(0.9f, 0.35f, 0.1f, 0.22f), false);
+                GameUI.Fill(new Rect(cx, cy - 14, 3, 26), GameUI.HotOrange, false);
+                GUI.Label(new Rect(cx + 10, cy - 11, cw - 20, 22), Status, GameUI.BoldLabel);
             }
-            rcy += 54;
 
-            // Pro Tip Banner
-            Rect rTip = new Rect(rcx, rcy, rcw, 44);
-            GameUI.Fill(rTip, new Color(0.04f, 0.08f, 0.12f, 0.88f), false);
-            GameUI.Fill(new Rect(rTip.x, rTip.y, 3, rTip.height), GameUI.Mint, false);
-            var tipStyle = new GUIStyle(GameUI.Small) { fontSize = 12, clipping = TextClipping.Overflow };
-            tipStyle.normal.textColor = GameUI.Cream;
-            GUI.Label(new Rect(rTip.x + 12, rTip.y + 12, rTip.width - 24, 20),
-                "PRO TIP: Gaze speed boost makes carrying heavy crates much faster!", tipStyle);
+            // One big, obvious action button
+            if (GameUI.ChunkyButton(new Rect(px + 60, py + ph + 22, pw - 120, 70), goLabel, create ? GameUI.ChunkyBlue : GameUI.ChunkyTeal, 28, !busy))
+                go();
+
+            if (Keyboard.current != null && !busy && (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.numpadEnterKey.wasPressedThisFrame))
+                go();
         }
 
         void DrawConnectedPanels(TeamLobby lobby, NetworkPlayer local, float lx, float lw, float rx, float rw, float py, float ph)
@@ -766,6 +767,27 @@ namespace WhosWatching
                 {
                     GUIUtility.systemCopyBuffer = relayJoinCode;
                     Status = $"Room code {relayJoinCode} copied to clipboard!";
+                }
+                cy += 72;
+            }
+            else if (!usingRelay && Network.IsServer)
+            {
+                // LAN host: show the address friends should type into JOIN ROOM
+                lanAddresses ??= FindLanAddresses();
+                string lanAddr = $"{lanAddresses[0]} : {port}";
+                Rect rLan = new Rect(cx, cy, cw, 62);
+                GameUI.Fill(rLan, new Color(0.18f, 0.08f, 0.02f, 0.95f), false);
+                GameUI.Fill(new Rect(rLan.x, rLan.y, 5, rLan.height), GameUI.HotOrange, false);
+                var lanStyle = new GUIStyle(GameUI.Heading) { fontSize = 20, alignment = TextAnchor.MiddleLeft, fontStyle = FontStyle.Bold };
+                lanStyle.normal.textColor = GameUI.HotOrange;
+                GUI.Label(new Rect(rLan.x + 16, rLan.y + 7, cw - 145, 26), $"LAN ADDRESS:  {lanAddr}", lanStyle);
+                var lanSub = new GUIStyle(GameUI.Small) { fontSize = 11, alignment = TextAnchor.MiddleLeft };
+                lanSub.normal.textColor = GameUI.Cream;
+                GUI.Label(new Rect(rLan.x + 16, rLan.y + 35, cw - 145, 20), "Friends: LAN PARTY → JOIN ROOM → type this address", lanSub);
+                if (GameUI.ModernButton(new Rect(rLan.xMax - 130, rLan.y + 11, 120, 40), "COPY", GameUI.HotOrange))
+                {
+                    GUIUtility.systemCopyBuffer = lanAddresses[0];
+                    Status = $"Address {lanAddresses[0]} copied to clipboard!";
                 }
                 cy += 72;
             }

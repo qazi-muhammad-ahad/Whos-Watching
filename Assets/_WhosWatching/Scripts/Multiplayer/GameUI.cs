@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -50,6 +51,8 @@ namespace WhosWatching
             btnStartTexture = null;
             btnSettingsTexture = null;
             btnHowTexture = null;
+            chunkyStyles.Clear();
+            modernInputStyle = null;
         }
 
         public static bool Details
@@ -453,39 +456,189 @@ namespace WhosWatching
         }
 
         // ════════════════════════════════════════════════════════
-        //  TITLE BUTTON — crisp textured button with glowing hover
+        //  TITLE BUTTON — sprite button (Btn_*.png) with hover glow
+        //  and press feedback. Falls back to a chunky button if the
+        //  sprite is missing.
         // ════════════════════════════════════════════════════════
-        public static bool DrawTitleButton(Rect rect, Texture2D btnTex, Color glowColor)
+        public static bool DrawTitleButton(Rect rect, Texture2D btnTex, Color glowColor, string fallbackLabel = "")
         {
-            bool hovered = rect.Contains(MousePosition);
-            if (hovered && btnTex != null)
+            if (btnTex == null) return ChunkyButton(rect, fallbackLabel, glowColor, 24);
+
+            bool hovered = GUI.enabled && rect.Contains(MousePosition);
+            bool pressed = hovered && Mouse.current != null && Mouse.current.leftButton.isPressed;
+            float scale = pressed ? 0.97f : hovered ? 1.06f + Mathf.Sin(Time.realtimeSinceStartup * 6f) * 0.012f : 1f;
+            Rect r = Grow(rect, scale);
+
+            if (Event.current.type == EventType.Repaint)
             {
-                // Smooth pulse / glow when hovered
-                float pulse = 1.05f + Mathf.Sin(Time.realtimeSinceStartup * 8f) * 0.02f;
-                float gw = rect.width * pulse;
-                float gh = rect.height * pulse;
-                Rect glowRect = new Rect(rect.x - (gw - rect.width) * 0.5f,
-                                         rect.y - (gh - rect.height) * 0.5f,
-                                         gw, gh);
-
-                // Soft colored aura behind button
                 var oldC = GUI.color;
-                GUI.color = new Color(glowColor.r, glowColor.g, glowColor.b, 0.55f);
-                GUI.DrawTexture(new Rect(glowRect.x - 8, glowRect.y - 8, glowRect.width + 16, glowRect.height + 16),
-                                btnTex, ScaleMode.StretchToFill);
-
-                // Scaled crisp button
+                if (hovered)
+                {
+                    // Soft coloured aura behind the sprite
+                    GUI.color = new Color(glowColor.r, glowColor.g, glowColor.b, 0.45f);
+                    GUI.DrawTexture(new Rect(r.x - 10, r.y - 8, r.width + 20, r.height + 16), btnTex, ScaleMode.StretchToFill);
+                }
                 GUI.color = Color.white;
-                GUI.DrawTexture(glowRect, btnTex, ScaleMode.StretchToFill);
+                GUI.DrawTexture(r, btnTex, ScaleMode.StretchToFill);
                 GUI.color = oldC;
             }
 
-            // Clickable area
-            var oldBg = GUI.backgroundColor;
-            GUI.backgroundColor = Color.clear;
-            bool clicked = GUI.Button(rect, GUIContent.none, GUIStyle.none);
-            GUI.backgroundColor = oldBg;
-            return clicked;
+            return GUI.Button(rect, GUIContent.none, GUIStyle.none);
+        }
+
+        static Rect Grow(Rect r, float scale)
+        {
+            float w = r.width * scale, h = r.height * scale;
+            return new Rect(r.center.x - w * 0.5f, r.center.y - h * 0.5f, w, h);
+        }
+
+        // ════════════════════════════════════════════════════════
+        //  CHUNKY CARTOON BUTTONS — procedural rounded buttons drawn
+        //  in the same style as the title sprites (light rim, dark
+        //  inner ring, glossy body, bottom bevel, outlined text).
+        // ════════════════════════════════════════════════════════
+        public static readonly Color ChunkyBlue   = new(0.13f, 0.45f, 0.95f);
+        public static readonly Color ChunkyOrange = new(0.95f, 0.40f, 0.16f);
+        public static readonly Color ChunkyTeal   = new(0.08f, 0.66f, 0.62f);
+        public static readonly Color ChunkySteel  = new(0.36f, 0.45f, 0.58f);
+        public static readonly Color ChunkyDark   = new(0.04f, 0.06f, 0.11f, 0.92f);
+        public static readonly Color TextOutline  = new(0.04f, 0.08f, 0.22f);
+
+        static readonly Dictionary<Color, GUIStyle> chunkyStyles = new();
+        const int ChunkySize = 64, ChunkyBorder = 22;
+
+        static GUIStyle ChunkyStyle(Color body)
+        {
+            if (chunkyStyles.TryGetValue(body, out var style) && style.normal.background) return style;
+            style = new GUIStyle { border = new RectOffset(ChunkyBorder, ChunkyBorder, ChunkyBorder, ChunkyBorder) };
+            style.normal.background = MakeChunkyTexture(body);
+            chunkyStyles[body] = style;
+            return style;
+        }
+
+        static Texture2D MakeChunkyTexture(Color body)
+        {
+            const int s = ChunkySize; const float radius = 18f;
+            var tex = new Texture2D(s, s, TextureFormat.RGBA32, false)
+            {
+                wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, hideFlags = HideFlags.HideAndDontSave
+            };
+            var rim = new Color(0.93f, 0.97f, 1f);
+            var ring = new Color(body.r * 0.32f, body.g * 0.32f, body.b * 0.40f);
+            var px = new Color[s * s];
+            for (int y = 0; y < s; y++)
+            for (int x = 0; x < s; x++)
+            {
+                // Signed distance to a rounded rectangle (negative = inside)
+                float qx = Mathf.Abs(x + 0.5f - s * 0.5f) - (s * 0.5f - radius);
+                float qy = Mathf.Abs(y + 0.5f - s * 0.5f) - (s * 0.5f - radius);
+                float d = new Vector2(Mathf.Max(qx, 0), Mathf.Max(qy, 0)).magnitude + Mathf.Min(Mathf.Max(qx, qy), 0) - radius;
+                float coverage = Mathf.Clamp01(0.5f - d);
+                Color c; float a = 1f;
+                if (d > -3f) c = rim;
+                else if (d > -5f) c = ring;
+                else
+                {
+                    float t = y / (float)(s - 1); // 0 = bottom, 1 = top
+                    c = Color.Lerp(body * 0.82f, Color.Lerp(body, Color.white, 0.22f), t);
+                    if (y < 12) c = Color.Lerp(body, Color.black, 0.38f);                       // bottom bevel
+                    else if (y >= s - 14 && y < s - 11) c = Color.Lerp(c, Color.white, 0.28f);  // top gloss line
+                    a = body.a;
+                }
+                c.a = coverage * a;
+                px[y * s + x] = c;
+            }
+            tex.SetPixels(px);
+            tex.Apply(false, true);
+            return tex;
+        }
+
+        public static void ChunkyBox(Rect r, Color body)
+        {
+            if (Event.current.type == EventType.Repaint) ChunkyStyle(body).Draw(r, false, false, false, false);
+        }
+
+        // Text with a thick dark outline, like the lettering on the sprite buttons.
+        public static void OutlinedLabel(Rect r, string text, GUIStyle style, Color fill, Color outline, float thickness = 2f)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            var s = new GUIStyle(style);
+            s.normal.textColor = outline;
+            for (int i = 0; i < 8; i++)
+            {
+                float ang = i * Mathf.PI * 0.25f;
+                GUI.Label(new Rect(r.x + Mathf.Cos(ang) * thickness, r.y + Mathf.Sin(ang) * thickness + 1, r.width, r.height), text, s);
+            }
+            s.normal.textColor = fill;
+            GUI.Label(r, text, s);
+        }
+
+        public static bool ChunkyButton(Rect r, string label, Color body, int fontSize = 22, bool interactable = true)
+        {
+            bool wasEnabled = GUI.enabled;
+            GUI.enabled = wasEnabled && interactable;
+            bool hovered = GUI.enabled && r.Contains(MousePosition);
+            bool pressed = hovered && Mouse.current != null && Mouse.current.leftButton.isPressed;
+            Rect d = pressed ? new Rect(r.x, r.y + 3, r.width, r.height - 3) : r;
+
+            var oldC = GUI.color;
+            if (!GUI.enabled) GUI.color = new Color(1, 1, 1, 0.45f);
+            if (hovered && !pressed)
+            {
+                GUI.color = new Color(body.r, body.g, body.b, 0.35f);
+                ChunkyBox(new Rect(d.x - 6, d.y - 6, d.width + 12, d.height + 12), Color.white);
+                GUI.color = oldC;
+            }
+            ChunkyBox(d, hovered ? Color.Lerp(body, Color.white, 0.15f) : body);
+
+            var ts = new GUIStyle(centered) { fontSize = fontSize, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, wordWrap = false };
+            OutlinedLabel(new Rect(d.x, d.y - 3, d.width, d.height), label, ts, Color.white, TextOutline, fontSize >= 20 ? 2f : 1.5f);
+            GUI.color = oldC;
+
+            bool clicked = GUI.Button(r, GUIContent.none, GUIStyle.none);
+            GUI.enabled = wasEnabled;
+            return clicked && interactable;
+        }
+
+        // Large selectable card used for the one-choice-per-page play flow.
+        public static bool ChoiceCard(Rect r, string badge, string title, string desc, Color body)
+        {
+            bool hovered = GUI.enabled && r.Contains(MousePosition);
+            bool pressed = hovered && Mouse.current != null && Mouse.current.leftButton.isPressed;
+            Rect d = pressed ? new Rect(r.x, r.y + 4, r.width, r.height - 4) : hovered ? Grow(r, 1.03f) : r;
+
+            if (hovered && !pressed)
+            {
+                var oldC = GUI.color;
+                GUI.color = new Color(body.r, body.g, body.b, 0.40f);
+                ChunkyBox(new Rect(d.x - 10, d.y - 10, d.width + 20, d.height + 20), Color.white);
+                GUI.color = oldC;
+            }
+            ChunkyBox(d, hovered ? Color.Lerp(body, Color.white, 0.12f) : body);
+
+            var badgeStyle = new GUIStyle(centered) { fontSize = 15, fontStyle = FontStyle.Bold };
+            OutlinedLabel(new Rect(d.x, d.y + 26, d.width, 22), badge, badgeStyle, new Color(1, 1, 1, 0.92f), TextOutline, 1.5f);
+
+            var titleStyle = new GUIStyle(centered) { fontSize = 42, fontStyle = FontStyle.Bold };
+            OutlinedLabel(new Rect(d.x, d.y + 58, d.width, 60), title, titleStyle, Color.white, TextOutline, 3f);
+
+            var descStyle = new GUIStyle(skin.label) { fontSize = 16, alignment = TextAnchor.UpperCenter, wordWrap = true, clipping = TextClipping.Clip };
+            var shadow = new GUIStyle(descStyle); shadow.normal.textColor = new Color(0, 0, 0, 0.55f);
+            descStyle.normal.textColor = Color.white;
+            Rect dr = new Rect(d.x + 26, d.y + 132, d.width - 52, d.height - 150);
+            GUI.Label(new Rect(dr.x + 1, dr.y + 2, dr.width, dr.height), desc, shadow);
+            GUI.Label(dr, desc, descStyle);
+
+            return GUI.Button(r, GUIContent.none, GUIStyle.none);
+        }
+
+        // Rounded dark input field matching the chunky style.
+        public static string ChunkyField(Rect r, string value, int maxLength, int fontSize = 18, TextAnchor align = TextAnchor.MiddleLeft)
+        {
+            ChunkyBox(r, ChunkyDark);
+            var style = new GUIStyle(ModernInput) { fontSize = fontSize, alignment = align };
+            style.normal.background = null; style.focused.background = null; style.hover.background = null;
+            return GUI.TextField(new Rect(r.x + 14, r.y + 6, r.width - 28, r.height - 12), value ?? "", maxLength, style);
         }
 
         public static GUIStyle ModernInput
