@@ -507,7 +507,7 @@ namespace WhosWatching
                 Stop();
 
             // Clean centered logo at top center
-            GameUI.DrawLogo(new Rect(W * 0.5f - 160, 10, 320, 52), false);
+            GameUI.DrawLogo(new Rect(W * 0.5f - 150, 2, 300, 70), false);
 
             // Top-right status badge
             bool showRoom = !string.IsNullOrEmpty(relayJoinCode);
@@ -1006,7 +1006,7 @@ namespace WhosWatching
             GameUI.Fill(new Rect(0, 0, W, H), new Color(0.015f, 0.025f, 0.05f, 0.70f), false);
 
             if (GameUI.ModernButton(new Rect(28, 16, 120, 42), "<  BACK", GameUI.PanelLight)) screen = 0;
-            GameUI.DrawLogo(new Rect(W * 0.5f - 160, 10, 320, 52), false);
+            GameUI.DrawLogo(new Rect(W * 0.5f - 150, 2, 300, 70), false);
 
             float pw = 900, ph = H - 110;
             float px = W * 0.5f - pw * 0.5f, py = 74;
@@ -1165,7 +1165,7 @@ namespace WhosWatching
             GameUI.Fill(new Rect(0, 0, W, H), new Color(0.015f, 0.025f, 0.05f, 0.70f), false);
 
             if (GameUI.ModernButton(new Rect(28, 16, 120, 42), "<  BACK", GameUI.PanelLight)) screen = 0;
-            GameUI.DrawLogo(new Rect(W * 0.5f - 160, 10, 320, 52), false);
+            GameUI.DrawLogo(new Rect(W * 0.5f - 150, 2, 300, 70), false);
 
             float pw = 900, ph = H - 110;
             float px = W * 0.5f - pw * 0.5f, py = 74;
