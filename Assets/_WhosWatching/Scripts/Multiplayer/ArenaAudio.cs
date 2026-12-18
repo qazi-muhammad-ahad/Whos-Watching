@@ -119,7 +119,7 @@ namespace WhosWatching
                     }
                     if (state.Punch != p.PunchSequence.Value) PlayAtPlayer(Punch, p);
                     if (state.Hit != p.HitSequence.Value) PlayAtPlayer(PunchImpact, p);
-                    if (p.IsOwner)
+                    if (p.IsLocalHuman)
                     {
                         if (!state.Buff && p.Gaze.Value.Allies > 0) Play(BuffEffect);
                         if (!state.Debuff && p.Gaze.Value.Enemies > 0) Play(DebuffEffect);
@@ -146,7 +146,7 @@ namespace WhosWatching
             if (!wanted || !BackgroundMusic) { if (music.isPlaying) music.Stop(); }
             else if (!music.isPlaying) music.Play();
         }
-        void PlayAtPlayer(AudioClip clip, NetworkPlayer p, float gain = 1) => Play(clip, p.transform.position, !p.IsOwner, gain);
+        void PlayAtPlayer(AudioClip clip, NetworkPlayer p, float gain = 1) => Play(clip, p.transform.position, !p.IsLocalHuman, gain);
         public void PlayEvent(ArenaSound sound, Vector3 position)
         {
             var clip = sound switch {

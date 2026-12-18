@@ -10,7 +10,7 @@ namespace WhosWatching
     public static class SessionRules
     {
         public const int Capacity = 4;
-        public const string Protocol = "whos-watching/lan/9-arena-ui";
+        public const string Protocol = "whos-watching/lan/10-bots-teamnames";
         public static byte[] Payload => Encoding.UTF8.GetBytes(Protocol);
         public static string Reject(byte[] payload, int occupied, bool lobby)
         {
@@ -19,7 +19,7 @@ namespace WhosWatching
             for (int i = 0; i < expected.Length; i++)
                 if (payload[i] != expected[i]) return "Incompatible build.";
             if (!lobby) return "Match in progress. Retry in lobby.";
-            return occupied >= Capacity ? "Session full (four players including host)." : null;
+            return occupied >= Capacity ? "Session full (four players including host and bots)." : null;
         }
         public static bool Endpoint(string host, string port, out ushort number)
         {

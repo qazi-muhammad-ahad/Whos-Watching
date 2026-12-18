@@ -36,11 +36,16 @@ namespace WhosWatching
 
         // Play flow: one decision per page.
         // Step 1: LAN party or Online party → Step 2: Create or Join → Step 3: details & go.
-        enum PartyMode { None, Lan, Online }
+        enum PartyMode { None, Lan, Online, Solo }
         enum RoomAction { None, Create, Join }
         PartyMode partyMode = PartyMode.None;
         RoomAction roomAction = RoomAction.None;
         string[] lanAddresses;
+
+        // Solo practice: a local-only host (loopback, no other clients) filled with bots.
+        bool soloMode, soloFilled;
+        bool soloTwoVsTwo;
+        public bool SoloMode => soloMode;
 
         // 0=Title, 1=Lobby, 2=Settings, 3=HowToPlay
         int screen = 0;
@@ -55,6 +60,8 @@ namespace WhosWatching
             Application.runInBackground = true;
             Time.fixedDeltaTime = 1f / 30;
             GameSettings.Initialize();
+            soloTwoVsTwo = PlayerPrefs.GetInt("WW.SoloFormat", 0) == 1;
+            if (!GetComponent<BotManager>()) gameObject.AddComponent<BotManager>();
             if (!FindAnyObjectByType<ObjectiveGuidance>())
             {
                 var go = new GameObject("ObjectiveGuidanceManager");
@@ -85,9 +92,15 @@ namespace WhosWatching
         void Approve(NetworkManager.ConnectionApprovalRequest request, NetworkManager.ConnectionApprovalResponse response)
         {
             Prune();
-            int occupied = Network.ConnectedClientsIds.Count;
+            int occupied = Network.ConnectedClientsIds.Count + (BotManager.Instance ? BotManager.Instance.BotCount : 0);
             foreach (var id in reservations.Keys)
                 if (!Network.ConnectedClients.ContainsKey(id)) occupied++;
+            if (soloMode && request.ClientNetworkId != NetworkManager.ServerClientId)
+            {
+                response.Approved = false; response.CreatePlayerObject = false; response.Pending = false;
+                response.Reason = "That is a solo practice session.";
+                return;
+            }
             string rejection = SessionRules.Reject(request.Payload, occupied, !TeamLobby.Instance || !TeamLobby.Instance.IsSpawned || !TeamLobby.Instance.Playing.Value);
             response.Approved = rejection == null;
             response.CreatePlayerObject = response.Approved;
@@ -167,6 +180,33 @@ namespace WhosWatching
                 if (!started) { Status = "Could not start transport. Check port availability."; Stop(false); }
             }
             catch (Exception ex) { Status = "Connection failed: " + ex.Message; Stop(false); }
+        }
+
+        // Solo practice: host on loopback only, so nobody else can join and no internet is needed.
+        public void StartSolo()
+        {
+            if (Network.IsListening || Network.ShutdownInProgress || connecting || stopping || isPreparingRelay) return;
+            PlayerPrefs.SetInt("WW.SoloFormat", soloTwoVsTwo ? 1 : 0);
+            PlayerPrefs.Save();
+            usingRelay = false; relayJoinCode = "";
+            soloMode = true; soloFilled = false;
+            Network.NetworkConfig.ConnectionData = SessionRules.Payload;
+            var transport = Network.GetComponent<UnityTransport>();
+            for (ushort p = 7790; p < 7796; p++)
+            {
+                try
+                {
+                    transport.SetConnectionData("127.0.0.1", p, "127.0.0.1");
+                    connecting = true; deadline = Time.realtimeSinceStartupAsDouble + 12;
+                    Status = "Starting solo practice...";
+                    if (Network.StartHost()) return;
+                    connecting = false;
+                }
+                catch (Exception ex) { Debug.LogWarning($"Solo host on port {p} failed: {ex.Message}"); connecting = false; }
+                if (Network.ShutdownInProgress) break; // a failed start is still cleaning up; don't stack retries
+            }
+            Status = "Could not start solo practice (local ports busy).";
+            Stop(false);
         }
 
         public async void StartRelayHost()
@@ -307,6 +347,7 @@ namespace WhosWatching
             connecting = false;
             stopping = true;
             isPreparingRelay = false;
+            soloMode = false; soloFilled = false;
             pauseSettingsOpen = false;
             // CRITICAL: NEVER kick the player to the main title screen (screen 0) on disconnect or error.
             // Keep them on the lobby screen (screen 1) so they can see the error, room code, or retry.
@@ -323,6 +364,13 @@ namespace WhosWatching
             if (MenuCamera) MenuCamera.gameObject.SetActive(!Network.IsConnectedClient || !TeamLobby.GameplayAllowed);
             var local = Network.LocalClient?.PlayerObject?.GetComponent<NetworkPlayer>();
             if (local && local.View) local.View.gameObject.SetActive(TeamLobby.GameplayAllowed);
+
+            // Solo: fill the teams with bots once the lobby exists; the lone human is always ready.
+            if (soloMode && Network.IsServer && local && TeamLobby.Instance && TeamLobby.Instance.IsSpawned && TeamLobby.Instance.InLobby)
+            {
+                if (!soloFilled && BotManager.Instance) { soloFilled = true; BotManager.Instance.FillSolo(local, soloTwoVsTwo); }
+                if (!local.Ready.Value) local.Ready.Value = true;
+            }
 
             // Escape steps back one page when not in an active match
             if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
@@ -531,7 +579,7 @@ namespace WhosWatching
             }
             else
             {
-                GUI.Label(new Rect(rStat.x + 32, rStat.y + 9, rStat.width - 36, 20), usingRelay ? "ONLINE PARTY" : "LAN PARTY", statStyle);
+                GUI.Label(new Rect(rStat.x + 32, rStat.y + 9, rStat.width - 36, 20), soloMode ? "SOLO PRACTICE" : usingRelay ? "ONLINE PARTY" : "LAN PARTY", statStyle);
             }
 
             // 3. Two Main Modern Glass Cards (Left: Session / Crew, Right: Objectives & Roster)
@@ -567,12 +615,13 @@ namespace WhosWatching
             if (GameUI.ChunkyButton(new Rect(28, 20, 140, 52), "<  BACK", GameUI.ChunkySteel, 18, !isPreparingRelay))
                 StepBack();
 
-            int step = partyMode == PartyMode.None ? 1 : roomAction == RoomAction.None ? 2 : 3;
+            int step = partyMode == PartyMode.None ? 1 : partyMode == PartyMode.Solo ? 2 : roomAction == RoomAction.None ? 2 : 3;
             DrawStepTracker(W * 0.5f, 84, step);
 
             switch (step)
             {
                 case 1: DrawPartyChoice(W, H); break;
+                case 2 when partyMode == PartyMode.Solo: DrawSoloSetup(W, H); break;
                 case 2: DrawRoomChoice(W, H); break;
                 default: DrawRoomDetails(W, H); break;
             }
@@ -582,8 +631,10 @@ namespace WhosWatching
 
         void DrawStepTracker(float centerX, float y, int step)
         {
-            string party = partyMode == PartyMode.Lan ? "LAN PARTY" : partyMode == PartyMode.Online ? "ONLINE PARTY" : "PARTY TYPE";
-            string room = roomAction == RoomAction.Create ? "CREATE ROOM" : roomAction == RoomAction.Join ? "JOIN ROOM" : "CREATE OR JOIN";
+            string party = partyMode == PartyMode.Lan ? "LAN PARTY" : partyMode == PartyMode.Online ? "ONLINE PARTY" :
+                           partyMode == PartyMode.Solo ? "SOLO PRACTICE" : "HOW TO PLAY";
+            string room = partyMode == PartyMode.Solo ? "SET UP BOTS" :
+                          roomAction == RoomAction.Create ? "CREATE ROOM" : roomAction == RoomAction.Join ? "JOIN ROOM" : "CREATE OR JOIN";
             string[] labels = { "1  " + party, "2  " + room, "3  GO!" };
             float pillW = 210, pillH = 44, gap = 36; // pillH ≥ 2 × chunky 9-slice border
             float x = centerX - (pillW * 3 + gap * 2) * 0.5f;
@@ -609,13 +660,16 @@ namespace WhosWatching
 
         void DrawPartyChoice(float W, float H)
         {
-            DrawFlowHeading(W, 140, "HOW DO YOU WANT TO PLAY?", "Pick where your friends are.");
-            float cw = 400, ch = 270, gap = 48;
-            float x = W * 0.5f - cw - gap * 0.5f, y = 240;
-            if (GameUI.ChoiceCard(new Rect(x, y, cw, ch), "SAME PLACE", "LAN PARTY",
+            DrawFlowHeading(W, 140, "HOW DO YOU WANT TO PLAY?", "Practice alone against bots, or pick where your friends are.");
+            float cw = 360, ch = 270, gap = 30;
+            float x = W * 0.5f - cw * 1.5f - gap, y = 240;
+            if (GameUI.ChoiceCard(new Rect(x, y, cw, ch), "JUST ME", "SOLO PRACTICE",
+                    "Play a full match against bots.\n\nLearn the mechanics at your own pace. No internet needed.", GameUI.ChunkyTeal))
+                partyMode = PartyMode.Solo;
+            if (GameUI.ChoiceCard(new Rect(x + cw + gap, y, cw, ch), "SAME PLACE", "LAN PARTY",
                     "Everyone is on the same Wi-Fi or local network.\n\nFastest connection. No internet needed.", GameUI.ChunkyOrange))
                 partyMode = PartyMode.Lan;
-            if (GameUI.ChoiceCard(new Rect(x + cw + gap, y, cw, ch), "ANYWHERE", "ONLINE PARTY",
+            if (GameUI.ChoiceCard(new Rect(x + (cw + gap) * 2, y, cw, ch), "ANYWHERE", "ONLINE PARTY",
                     "Play with friends over the internet.\n\nShare a short room code. No IP addresses.", GameUI.ChunkyBlue))
                 partyMode = PartyMode.Online;
         }
@@ -639,6 +693,53 @@ namespace WhosWatching
                         : "Join a friend's online room.\n\nYou'll need their room code.",
                     GameUI.ChunkyTeal))
                 roomAction = RoomAction.Join;
+        }
+
+        void DrawSoloSetup(float W, float H)
+        {
+            DrawFlowHeading(W, 136, "SOLO PRACTICE", "Pick a match size and how tough the bots are.");
+            float pw = 640, ph = 300;
+            float px = W * 0.5f - pw * 0.5f, py = 222;
+            GameUI.ChunkyBox(new Rect(px, py, pw, ph), GameUI.ChunkyDark);
+            float cx = px + 40, cw = pw - 80, cy = py + 26;
+
+            GUI.Label(new Rect(cx, cy, cw, 20), "YOUR NAME", GameUI.Overline); cy += 24;
+            string newName = GameUI.ChunkyField(new Rect(cx, cy, cw, 46), PlayerName, 20);
+            if (newName != PlayerName)
+            {
+                PlayerName = newName;
+                PlayerPrefs.SetString("WW.PlayerName", NetworkPlayer.CleanName(newName));
+            }
+            cy += 60;
+
+            GUI.Label(new Rect(cx, cy, cw, 20), "MATCH SIZE", GameUI.Overline); cy += 24;
+            float half = (cw - 14) * 0.5f;
+            if (GameUI.ChunkyButton(new Rect(cx, cy, half, 46), "1 v 1  (YOU vs BOT)", !soloTwoVsTwo ? GameUI.ChunkyBlue : GameUI.ChunkySteel, 17))
+                soloTwoVsTwo = false;
+            if (GameUI.ChunkyButton(new Rect(cx + half + 14, cy, half, 46), "2 v 2  (+ BOT TEAMMATE)", soloTwoVsTwo ? GameUI.ChunkyBlue : GameUI.ChunkySteel, 17))
+                soloTwoVsTwo = true;
+            cy += 62;
+
+            GUI.Label(new Rect(cx, cy, cw, 20), "BOT DIFFICULTY", GameUI.Overline); cy += 24;
+            var bots = BotManager.Instance;
+            float third = (cw - 28) / 3f;
+            for (int i = 0; i < 3; i++)
+            {
+                var d = (BotDifficulty)i;
+                bool on = bots && bots.Difficulty == d;
+                if (GameUI.ChunkyButton(new Rect(cx + i * (third + 14), cy, third, 46), BotManager.Label(d), on ? GameUI.ChunkyOrange : GameUI.ChunkySteel, 18) && bots)
+                    bots.Difficulty = d;
+            }
+            cy += 56;
+
+            if (!string.IsNullOrEmpty(Status) && Status != "Offline" && Status != "Left session.")
+                GUI.Label(new Rect(cx, py + ph - 26, cw, 22), Status, GameUI.BoldLabel);
+
+            bool busy = connecting;
+            if (GameUI.ChunkyButton(new Rect(px + 60, py + ph + 22, pw - 120, 70), busy ? "STARTING..." : "START PRACTICE", GameUI.ChunkyTeal, 28, !busy))
+                StartSolo();
+            if (Keyboard.current != null && !busy && (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.numpadEnterKey.wasPressedThisFrame))
+                StartSolo();
         }
 
         void DrawRoomDetails(float W, float H)
@@ -770,7 +871,7 @@ namespace WhosWatching
                 }
                 cy += 72;
             }
-            else if (!usingRelay && Network.IsServer)
+            else if (!usingRelay && Network.IsServer && !soloMode)
             {
                 // LAN host: show the address friends should type into JOIN ROOM
                 lanAddresses ??= FindLanAddresses();
@@ -870,22 +971,25 @@ namespace WhosWatching
                 }
                 cy += 38;
 
-                // Ready Button
-                bool isReady = local.Ready.Value;
-                Rect rReady = new Rect(cx, cy, cw, 48);
-                if (GameUI.ModernButton(rReady, isReady ? "✔  READY! (CLICK TO CANCEL)" : "★  I'M READY!",
-                    isReady ? GameUI.Mint : GameUI.HotOrange))
+                // Ready Button (solo: the lone human is always ready)
+                if (!soloMode)
                 {
-                    local.SetReadyRpc(!isReady);
+                    bool isReady = local.Ready.Value;
+                    Rect rReady = new Rect(cx, cy, cw, 48);
+                    if (GameUI.ModernButton(rReady, isReady ? "✔  READY! (CLICK TO CANCEL)" : "★  I'M READY!",
+                        isReady ? GameUI.Mint : GameUI.HotOrange))
+                    {
+                        local.SetReadyRpc(!isReady);
+                    }
+                    cy += 54;
                 }
-                cy += 54;
 
                 // Start Match Button (Server)
                 if (Network.IsServer)
                 {
                     GUI.enabled = lobby.CanStart;
                     Rect rStart = new Rect(cx, cy, cw, 46);
-                    if (GameUI.ModernButton(rStart, "▶  START MATCH!", GameUI.Gold))
+                    if (GameUI.ModernButton(rStart, soloMode ? "▶  START PRACTICE!" : "▶  START MATCH!", GameUI.Gold))
                     {
                         lobby.StartGame();
                     }
@@ -925,8 +1029,8 @@ namespace WhosWatching
                     GameUI.Fill(rPlayer, new Color(0.04f, 0.07f, 0.12f, 0.85f), false);
                     GameUI.Fill(new Rect(rPlayer.x, rPlayer.y, 4, rPlayer.height), tCol, false);
 
-                    string readyIcon = p.Ready.Value ? "✔ READY" : "WAITING";
-                    Color readyCol = p.Ready.Value ? GameUI.Mint : GameUI.Muted;
+                    string readyIcon = p.Bot ? "BOT" : p.Ready.Value ? "✔ READY" : "WAITING";
+                    Color readyCol = p.Bot ? GameUI.Gold : p.Ready.Value ? GameUI.Mint : GameUI.Muted;
 
                     var pStyle = new GUIStyle(GameUI.BoldLabel);
                     pStyle.normal.textColor = Color.white;
@@ -936,10 +1040,35 @@ namespace WhosWatching
                     var rStyle = new GUIStyle(GameUI.Small);
                     rStyle.normal.textColor = readyCol;
                     rStyle.alignment = TextAnchor.MiddleRight;
-                    GUI.Label(new Rect(rPlayer.xMax - 90, rPlayer.y + 6, 80, 20), readyIcon, rStyle);
+                    bool canKick = p.Bot && Network.IsServer && lobby && lobby.InLobby && BotManager.Instance;
+                    GUI.Label(new Rect(rPlayer.xMax - (canKick ? 126 : 90), rPlayer.y + 6, 80, 20), readyIcon, rStyle);
+                    if (canKick && GameUI.ModernButton(new Rect(rPlayer.xMax - 40, rPlayer.y + 3, 34, 26), "✕", GameUI.Coral))
+                        BotManager.Instance.RemoveBot(p);
 
                     rcy += 38;
                 }
+            }
+
+            // Bots (host only, in the lobby): fill empty seats and set difficulty.
+            if (Network.IsServer && lobby && lobby.InLobby && BotManager.Instance)
+            {
+                var bots = BotManager.Instance;
+                rcy += 4;
+                GUI.Label(new Rect(rcx, rcy, rcw, 18), "PRACTICE BOTS", GameUI.Overline);
+                rcy += 22;
+                float bw = (rcw - 16) / 3f;
+                if (GameUI.ModernButton(new Rect(rcx, rcy, bw, 34), "BOTS: " + BotManager.Label(bots.Difficulty), GameUI.PanelLight))
+                    bots.Difficulty = (BotDifficulty)(((int)bots.Difficulty + 1) % 3);
+                foreach (var team in new[] { TeamId.A, TeamId.B })
+                {
+                    Rect rAdd = new Rect(rcx + (bw + 8) * (team == TeamId.A ? 1 : 2), rcy, bw, 34);
+                    bool can = bots.CanAdd(team);
+                    GUI.enabled = can;
+                    if (GameUI.ModernButton(rAdd, $"+ BOT → {TeamLabel(lobby, team)}", can ? lobby.Color(team) : GameUI.PanelLight))
+                        bots.AddBot(team);
+                    GUI.enabled = true;
+                }
+                rcy += 44;
             }
 
             // Quick rules
@@ -952,6 +1081,8 @@ namespace WhosWatching
             rcy += 50;
             DrawStepCard(new Rect(rcx, rcy, rcw, 44), "03", "CLAIM THE CROWN", "First team to crown WINS!", GameUI.HotOrange);
         }
+
+        static string TeamLabel(TeamLobby lobby, TeamId team) => team == TeamId.B ? "TEAM B" : "TEAM A";
 
         void DrawStepCard(Rect r, string num, string title, string desc, Color accent)
         {
@@ -1261,7 +1392,7 @@ namespace WhosWatching
 
             if (pauseSettingsOpen) { DrawPauseSettings(); return; }
 
-            float mw = 340, mh = 400;
+            float mw = 340, mh = soloMode && Network.IsServer ? 450 : 400;
             Rect mr = new Rect(GameUI.Width * 0.5f - mw * 0.5f, GameUI.Height * 0.5f - mh * 0.5f, mw, mh);
             GameUI.Card(mr);
             GameUI.Fill(new Rect(mr.x, mr.y, mr.width, 4), GameUI.Mint, false);
@@ -1282,6 +1413,8 @@ namespace WhosWatching
             GUILayout.Label("[H] toggle HUD  \u2022  Click arena to resume", GameUI.Small);
             GUILayout.Space(8);
 
+            if (Network.IsServer && soloMode && GameUI.Button("RESTART MATCH", GameUI.Mint, GUILayout.Height(42)))
+            { lobby.RestartMatch(); Cursor.lockState = CursorLockMode.Locked; Cursor.visible = false; }
             if (Network.IsServer && GameUI.Button("BACK TO LOBBY", GameUI.Gold, GUILayout.Height(42)))
                 lobby.ReturnToLobby();
             if (GameUI.Button("LEAVE MATCH", GameUI.Coral, GUILayout.Height(42))) Stop();

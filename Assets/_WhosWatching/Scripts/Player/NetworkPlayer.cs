@@ -19,6 +19,15 @@ namespace WhosWatching
         public NetworkVariable<bool> Working = new(false);
         public NetworkVariable<uint> PunchSequence = new(0), HitSequence = new(0), RespawnSequence = new(0);
         public NetworkVariable<uint> JumpSequence = new(0);
+        // Server-driven practice bot. Bots are server-owned, so on a host IsOwner is also true for them:
+        // use IsLocalHuman for anything that belongs to the person at this keyboard (camera, HUD, input).
+        public NetworkVariable<bool> IsBot = new(false);
+        bool botFlag;
+        public bool Bot => botFlag || IsBot.Value;
+        public bool IsLocalHuman => IsOwner && !Bot;
+        // Stable per-player identity, the same on every peer. Bots share the host's OwnerClientId,
+        // so gameplay state (crate carrier, work targets, spawn slots) is keyed on this instead.
+        public ulong PlayerKey => NetworkObjectId;
         public bool HeldWork => heldWork;
         public float PunchMultiplier => GazeRules.Multiplier(Gaze.Value.Allies, Gaze.Value.Enemies);
         Vector3 knockback;
@@ -55,22 +64,22 @@ namespace WhosWatching
             Character.OnValueChanged += CharacterChanged;
             NetworkGameManager.Instance.Gaze.Register(this);
             RefreshCharacter();
-            View.gameObject.SetActive(IsOwner);
-            if (IsOwner) VisualRoot.gameObject.SetActive(false);
-            if (IsOwner && !View.GetComponent<ArenaHands>()) View.gameObject.AddComponent<ArenaHands>();
+            View.gameObject.SetActive(IsLocalHuman);
+            if (IsLocalHuman) VisualRoot.gameObject.SetActive(false);
+            if (IsLocalHuman && !View.GetComponent<ArenaHands>()) View.gameObject.AddComponent<ArenaHands>();
             if (IsServer && ArenaGameplay.Instance && ArenaGameplay.Instance.IsSpawned) ArenaGameplay.Instance.Respawn(this);
-            Debug.Log($"WW_SPAWN owner={OwnerClientId} local={IsOwner} server={IsServer}");
+            Debug.Log($"WW_SPAWN owner={OwnerClientId} local={IsLocalHuman} bot={Bot} server={IsServer}");
         }
         public override void OnNetworkDespawn()
         {
             Team.OnValueChanged -= TeamChanged;
             Character.OnValueChanged -= CharacterChanged;
             if (NetworkGameManager.Instance != null) NetworkGameManager.Instance.Gaze.Unregister(this);
-            if (IsOwner) { Cursor.lockState = CursorLockMode.None; Cursor.visible = true; }
+            if (IsLocalHuman) { Cursor.lockState = CursorLockMode.None; Cursor.visible = true; }
         }
         void Update()
         {
-            if (!IsSpawned || !IsOwner) return;
+            if (!IsSpawned || !IsLocalHuman) return;
             // Scene objects can spawn after the host player. Wait for the lobby before
             // submitting the offline choice, otherwise its phase validation rejects it.
             if (!submittedAppearance && TeamLobby.Instance && TeamLobby.Instance.InLobby)
@@ -128,7 +137,7 @@ namespace WhosWatching
 #endif
         void LateUpdate()
         {
-            if (IsSpawned && IsOwner)
+            if (IsSpawned && IsLocalHuman)
             {
                 View.transform.rotation = Quaternion.Euler(pitch, yaw, 0);
                 View.fieldOfView = CameraFieldOfView.Value;
@@ -139,9 +148,10 @@ namespace WhosWatching
         }
         float LocalAspect() => Mathf.Clamp((float)View.pixelWidth / Mathf.Max(1, View.pixelHeight), GazeRules.MinAspect, GazeRules.MaxAspect);
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        public void JumpRpc()
+        public void JumpRpc() => ServerJump();
+        public void ServerJump()
         {
-            if (!FreshInput || !controller || !controller.isGrounded || Time.realtimeSinceStartupAsDouble-lastJump < 0.25) return;
+            if (!IsServer || !FreshInput || !controller || !controller.isGrounded || Time.realtimeSinceStartupAsDouble-lastJump < 0.25) return;
             jumpRequested = true;
         }
         [Rpc(SendTo.Server, Delivery = RpcDelivery.Unreliable, InvokePermission = RpcInvokePermission.Owner)]
@@ -156,6 +166,27 @@ namespace WhosWatching
             acceptedPitch = Mathf.Clamp(lookPitch, -80, 80); inputEnabled = enabled; heldWork = enabled && work;
             AcceptedAspect = aspect;
         }
+        // Server-only: called before Spawn() so OnNetworkSpawn already treats this object as a bot.
+        public void PrepareBot(string displayName, CharacterId character)
+        {
+            botFlag = true;
+            IsBot.Value = true;
+            DisplayName.Value = new FixedString64Bytes(CleanName(displayName));
+            Character.Value = character;
+            Ready.Value = true;
+        }
+        // Server-only input path for bots: the same fields and validation as SubmitRpc, no network hop.
+        public void ServerApplyBotInput(Vector2 direction, float lookYaw, float lookPitch, bool work)
+        {
+            if (!IsServer || !Bot || !SessionRules.ValidInput(direction, lookYaw, lookPitch)) return;
+            lastInput = Time.realtimeSinceStartupAsDouble; received = true;
+            move = Vector2.ClampMagnitude(direction, 1); acceptedYaw = Mathf.Repeat(lookYaw, 360);
+            acceptedPitch = Mathf.Clamp(lookPitch, -80, 80); inputEnabled = true; heldWork = work;
+            AcceptedAspect = 16f / 9;
+        }
+        public bool Grounded => controller && controller.isGrounded;
+        public bool Invulnerable => Time.realtimeSinceStartupAsDouble < invulnerableUntil;
+        public bool PunchReady => Time.realtimeSinceStartupAsDouble - lastPunch >= 0.55;
         void FixedUpdate()
         {
             if (!IsSpawned || !IsServer) return;
@@ -204,12 +235,16 @@ namespace WhosWatching
         [Rpc(SendTo.Owner)]
         void FaceSpawnRpc(float facing) { yaw = facing; pitch = 0; }
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        public void PickupRpc() { if (ArenaGameplay.Instance) ArenaGameplay.Instance.Pickup(this); }
+        public void PickupRpc() => ServerPickup();
+        public void ServerPickup() { if (IsServer && ArenaGameplay.Instance) ArenaGameplay.Instance.Pickup(this); }
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        public void ReturnCrateRpc() { if (FreshInput && ArenaGameplay.Instance) ArenaGameplay.Instance.Release(this); }
+        public void ReturnCrateRpc() => ServerReturnCrate();
+        public void ServerReturnCrate() { if (IsServer && FreshInput && ArenaGameplay.Instance) ArenaGameplay.Instance.Release(this); }
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        public void PunchRpc()
+        public void PunchRpc() => ServerPunch();
+        public void ServerPunch()
         {
+            if (!IsServer) return;
             double now = Time.realtimeSinceStartupAsDouble;
             if (!FreshInput || now - lastPunch < 0.55) return;
             lastPunch = now; PunchSequence.Value++;
@@ -287,7 +322,7 @@ namespace WhosWatching
         void OnGUI()
         {
             if (!IsSpawned || !TeamLobby.GameplayAllowed) return;
-            if (!IsOwner) { DrawNameplate(); return; }
+            if (!IsLocalHuman) { DrawNameplate(); return; }
             using (GameUI.Begin())
             {
                 var arena = ArenaGameplay.Instance;
@@ -387,7 +422,7 @@ namespace WhosWatching
                 float x = screen.x / GameUI.Scale, y = (Screen.height-screen.y) / GameUI.Scale;
                 GameUI.Card(new Rect(x-95,y-30,190,29));
                 GameUI.Fill(new Rect(x-89,y-23,6,15),TeamLobby.Instance.Color(Team.Value));
-                GUI.Label(new Rect(x-79,y-29,166,27),DisplayName.Value.ToString(),GameUI.Center);
+                GUI.Label(new Rect(x-79,y-29,166,27),Bot ? $"{DisplayName.Value}  [BOT]" : DisplayName.Value.ToString(),GameUI.Center);
             }
         }
     }

@@ -8,7 +8,7 @@ namespace WhosWatching
     public struct ArenaCrate : INetworkSerializable, IEquatable<ArenaCrate>
     {
         public bool Active;
-        public ulong Carrier;
+        public ulong Carrier; // NetworkPlayer.PlayerKey of the carrier, or Nobody
         public const ulong Nobody = ulong.MaxValue;
         public void NetworkSerialize<T>(BufferSerializer<T> s) where T : IReaderWriter
         { s.SerializeValue(ref Active); s.SerializeValue(ref Carrier); }
@@ -77,7 +77,7 @@ namespace WhosWatching
         public int Carrying(NetworkPlayer p)
         {
             for (int i = 0; i < Crates.Count; i++)
-                if (Crates[i].Active && Crates[i].Carrier == p.OwnerClientId) return i;
+                if (Crates[i].Active && Crates[i].Carrier == p.PlayerKey) return i;
             return -1;
         }
         public void Release(NetworkPlayer p)
@@ -88,14 +88,14 @@ namespace WhosWatching
                 Crates[i] = new ArenaCrate { Active = true, Carrier = ArenaCrate.Nobody };
                 SoundRpc(ArenaSound.CrateReturn, p.transform.position);
             }
-            workTargets.Remove(p.OwnerClientId); p.WorkProgress.Value = 0; p.Working.Value = false;
+            workTargets.Remove(p.PlayerKey); p.WorkProgress.Value = 0; p.Working.Value = false;
         }
         public Vector3 SpawnPosition(NetworkPlayer p)
         {
             var anchor = p.Team.Value == TeamId.B ? SpawnB : SpawnA;
             int slot = 0;
             foreach (var other in NetworkGameManager.Instance.Gaze.Players)
-                if (other.Team.Value == p.Team.Value && other.OwnerClientId < p.OwnerClientId) slot++;
+                if (other.Team.Value == p.Team.Value && other.PlayerKey < p.PlayerKey) slot++;
             return anchor.position + anchor.right * (slot == 0 ? -0.7f : 0.7f);
         }
         public void Respawn(NetworkPlayer p)
@@ -132,7 +132,7 @@ namespace WhosWatching
                 if (d < distance) { best = i; distance = d; }
             }
             if (best >= 0) {
-                Crates[best] = new ArenaCrate { Active = true, Carrier = p.OwnerClientId };
+                Crates[best] = new ArenaCrate { Active = true, Carrier = p.PlayerKey };
                 SoundRpc(ArenaSound.CratePickup, p.transform.position);
             }
         }
@@ -154,9 +154,9 @@ namespace WhosWatching
                     else { Overtime.Value = true; EndsAt.Value += OvertimeSeconds; }
                 }
             }
-            // Returning a disconnected player's crate maintains supply without spawning duplicates.
+            // Returning a departed player's (or removed bot's) crate maintains supply without spawning duplicates.
             for (int i = 0; i < Crates.Count; i++)
-                if (Crates[i].Carrier != ArenaCrate.Nobody && !NetworkManager.ConnectedClients.ContainsKey(Crates[i].Carrier))
+                if (Crates[i].Carrier != ArenaCrate.Nobody && !PlayerPresent(Crates[i].Carrier))
                     Crates[i] = new ArenaCrate { Active = true, Carrier = ArenaCrate.Nobody };
             foreach (var p in NetworkGameManager.Instance.Gaze.Players)
             {
@@ -172,9 +172,9 @@ namespace WhosWatching
                         { target = i; break; }
                     }
                 p.Working.Value = target >= 0;
-                if (target < 0) { p.WorkProgress.Value = 0; workTargets.Remove(p.OwnerClientId); continue; }
-                if (!workTargets.TryGetValue(p.OwnerClientId, out int previous) || previous != target) p.WorkProgress.Value = 0;
-                workTargets[p.OwnerClientId] = target;
+                if (target < 0) { p.WorkProgress.Value = 0; workTargets.Remove(p.PlayerKey); continue; }
+                if (!workTargets.TryGetValue(p.PlayerKey, out int previous) || previous != target) p.WorkProgress.Value = 0;
+                workTargets[p.PlayerKey] = target;
                 bool placing = Teams[target] == p.Team.Value || target == FinalCheckpoint;
                 p.WorkProgress.Value += Time.fixedDeltaTime * p.Gaze.Value.Work / (placing ? WorkSeconds : SabotageSeconds);
                 if (p.WorkProgress.Value < 1) continue;
@@ -194,8 +194,14 @@ namespace WhosWatching
                         { Crates[j] = new ArenaCrate { Active = true, Carrier = ArenaCrate.Nobody }; break; }
                     if (Overtime.Value) { Winner.Value = p.Team.Value; Finished.Value = true; }
                 }
-                p.WorkProgress.Value = 0; p.WorkCycles.Value++; workTargets.Remove(p.OwnerClientId);
+                p.WorkProgress.Value = 0; p.WorkCycles.Value++; workTargets.Remove(p.PlayerKey);
             }
+        }
+        static bool PlayerPresent(ulong key)
+        {
+            foreach (var p in NetworkGameManager.Instance.Gaze.Players)
+                if (p && p.IsSpawned && p.PlayerKey == key) return true;
+            return false;
         }
         public bool FinalUnlocked(TeamId team)
         {
@@ -356,9 +362,11 @@ namespace WhosWatching
                 box.gameObject.SetActive(state.Active && TeamLobby.GameplayAllowed);
                 Vector3 position = CrateHomes[i]; Quaternion rotation = Quaternion.Euler(0, Time.time * 25, 0);
                 if (state.Carrier != ArenaCrate.Nobody)
+                {
                     foreach (var p in NetworkGameManager.Instance.Gaze.Players)
-                        if (p.OwnerClientId == state.Carrier)
+                        if (p && p.PlayerKey == state.Carrier)
                         { position = p.transform.position + p.transform.forward * 0.95f + Vector3.down * 0.15f; rotation = p.transform.rotation; break; }
+                }
                 else position += Vector3.up * (Mathf.Sin(Time.time * 2 + i) * 0.06f);
                 box.SetPositionAndRotation(position, rotation);
             }
@@ -447,10 +455,23 @@ namespace WhosWatching
                     GUI.Label(new Rect(x + w * 0.5f - scoreCardW * 0.5f, y + 250, scoreCardW, 22), Overtime.Value ? "Decided in Overtime" : "Regulation Match", GameUI.Small);
 
                     float btnY = y + 330;
-                    if (NetworkManager.IsServer && GameUI.Button(new Rect(x + 35, btnY, 260, 48), "BACK TO LOBBY", GameUI.Gold))
-                        TeamLobby.Instance.ReturnToLobby();
-                    if (GameUI.Button(new Rect(NetworkManager.IsServer ? x + 325 : x + 180, btnY, 260, 48), "LEAVE MATCH", GameUI.Cream))
-                        NetworkGameManager.Instance.Stop();
+                    bool solo = NetworkManager.IsServer && NetworkGameManager.Instance && NetworkGameManager.Instance.SoloMode;
+                    if (solo)
+                    {
+                        if (GameUI.Button(new Rect(x + 20, btnY, 186, 48), "PLAY AGAIN", GameUI.Mint))
+                            TeamLobby.Instance.RestartMatch();
+                        if (GameUI.Button(new Rect(x + 217, btnY, 186, 48), "BACK TO LOBBY", GameUI.Gold))
+                            TeamLobby.Instance.ReturnToLobby();
+                        if (GameUI.Button(new Rect(x + 414, btnY, 186, 48), "QUIT", GameUI.Cream))
+                            NetworkGameManager.Instance.Stop();
+                    }
+                    else
+                    {
+                        if (NetworkManager.IsServer && GameUI.Button(new Rect(x + 35, btnY, 260, 48), "BACK TO LOBBY", GameUI.Gold))
+                            TeamLobby.Instance.ReturnToLobby();
+                        if (GameUI.Button(new Rect(NetworkManager.IsServer ? x + 325 : x + 180, btnY, 260, 48), "LEAVE MATCH", GameUI.Cream))
+                            NetworkGameManager.Instance.Stop();
+                    }
                 }
             }
         }
