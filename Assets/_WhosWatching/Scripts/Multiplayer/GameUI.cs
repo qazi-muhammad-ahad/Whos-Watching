@@ -617,10 +617,11 @@ namespace WhosWatching
             ChunkyBox(d, hovered ? Color.Lerp(body, Color.white, 0.12f) : body);
 
             var badgeStyle = new GUIStyle(centered) { fontSize = 15, fontStyle = FontStyle.Bold };
-            OutlinedLabel(new Rect(d.x, d.y + 26, d.width, 22), badge, badgeStyle, new Color(1, 1, 1, 0.92f), TextOutline, 1.5f);
+            OutlinedLabel(new Rect(d.x + 18, d.y + 26, d.width - 36, 22), badge, badgeStyle, new Color(1, 1, 1, 0.92f), TextOutline, 1.5f);
 
-            var titleStyle = new GUIStyle(centered) { fontSize = 42, fontStyle = FontStyle.Bold };
-            OutlinedLabel(new Rect(d.x, d.y + 58, d.width, 60), title, titleStyle, Color.white, TextOutline, 3f);
+            int titleSize = title.Length > 10 ? 32 : 38;
+            var titleStyle = new GUIStyle(centered) { fontSize = titleSize, fontStyle = FontStyle.Bold, wordWrap = false };
+            OutlinedLabel(new Rect(d.x + 16, d.y + 58, d.width - 32, 56), title, titleStyle, Color.white, TextOutline, 2.5f);
 
             var descStyle = new GUIStyle(skin.label) { fontSize = 16, alignment = TextAnchor.UpperCenter, wordWrap = true, clipping = TextClipping.Clip };
             var shadow = new GUIStyle(descStyle); shadow.normal.textColor = new Color(0, 0, 0, 0.55f);

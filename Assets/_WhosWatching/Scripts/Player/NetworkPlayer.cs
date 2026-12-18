@@ -366,54 +366,55 @@ namespace WhosWatching
                 if (!GameUI.Details) return;
 
                 var state = Gaze.Value;
-                float y = GameUI.Height - 150;
+                float y = GameUI.Height - 102;
 
                 // PLAYER STATUS CARD (BOTTOM LEFT)
-                GameUI.Card(new Rect(24, y, 310, 136));
+                GameUI.Card(new Rect(20, y, 320, 84));
                 Color teamColor = TeamLobby.Instance ? TeamLobby.Instance.Color(Team.Value) : GameUI.Mint;
-                GameUI.Fill(new Rect(24, y, 6, 136), teamColor, false);
+                GameUI.Fill(new Rect(20, y, 5, 84), teamColor, false);
 
-                GUILayout.BeginArea(new Rect(42, y + 10, 280, 118));
+                GUILayout.BeginArea(new Rect(34, y + 8, 296, 70));
                 string charName = Character.Value == CharacterId.Ghost ? "GHOST" : "DEVIL";
-                string myTeam = TeamLobby.Instance ? TeamLobby.Instance.Name(Team.Value) : "";
                 GUILayout.Label($"{DisplayName.Value}  •  {charName}", GameUI.Heading);
-
-                // Gaze stats with vibrant badges
-                string cheerText = state.Allies > 0 ? $"★ {state.Allies} CHEERING YOU ON!" : "0 allies watching";
-                string stareText = state.Enemies > 0 ? $"⚠ {state.Enemies} WATCHING YOU" : "0 enemies watching";
-                GUILayout.Label($"{cheerText}   /   {stareText}", GameUI.Small);
-                GUILayout.Label($"MOVE {state.Move:F1}x   •   WORK {state.Work:F1}x   •   PUNCH {PunchMultiplier:F1}x", GameUI.BoldLabel);
-                GUILayout.Label($"{myTeam.ToUpperInvariant()}  •  looking at {state.OutgoingAllies} ally, {state.OutgoingEnemies} enemy", GameUI.Small);
+                GUILayout.Label($"Move {state.Move:F1}x  •  Work {state.Work:F1}x  •  Punch {PunchMultiplier:F1}x", GameUI.BoldLabel);
+                string watchSummary = state.Allies > 0 || state.Enemies > 0
+                    ? $"{state.Allies} ally boost  •  {state.Enemies} enemy watching"
+                    : "No one watching you";
+                GUILayout.Label(watchSummary, GameUI.Small);
                 GUILayout.EndArea();
 
-                // CENTER ACTION / WORK PROGRESS CARD
-                float centerW = 460, centerH = 110;
-                float centerX = GameUI.Width * 0.5f - centerW * 0.5f;
-                GameUI.Card(new Rect(centerX, y + 10, centerW, centerH));
-
+                // CENTER ACTION / WORK PROGRESS PILL (only shown when working or carrying)
                 bool carrying = arena && arena.Carrying(this) >= 0;
-                string promptTitle = Working.Value ? "KEEP GOING! WORKING..." : carrying ? "SPECIAL DELIVERY!" : "READY FOR ACTION!";
-                Color promptAccent = Working.Value ? GameUI.Gold : carrying ? GameUI.Mint : GameUI.Cream;
-                GameUI.Fill(new Rect(centerX, y + 10, centerW, 3), promptAccent, false);
+                bool showAction = Working.Value || WorkProgress.Value > 0.01f || carrying;
+                if (showAction)
+                {
+                    float centerW = 360, centerH = Working.Value || WorkProgress.Value > 0.01f ? 56 : 40;
+                    float centerX = GameUI.Width * 0.5f - centerW * 0.5f;
+                    float centerY = GameUI.Height - centerH - 18;
+                    GameUI.Card(new Rect(centerX, centerY, centerW, centerH));
 
-                GUI.Label(new Rect(centerX + 10, y + 16, centerW - 20, 26), promptTitle, GameUI.Heading);
+                    string promptTitle = Working.Value ? "WORKING... HOLD [E]" : "CARRYING CRATE  •  [E] Place  •  [Q] Drop";
+                    Color promptAccent = Working.Value ? GameUI.Gold : GameUI.Mint;
+                    GameUI.Fill(new Rect(centerX, centerY, centerW, 3), promptAccent, false);
 
-                string promptSub = Working.Value ? "Holding [E] to build/sabotage station" :
-                                   carrying ? "Deliver to your station [Hold E]   •   [Q] Drop crate" :
-                                   "Walk to crate [F] to pick up   •   Hold [E] to sabotage enemy";
-                GUI.Label(new Rect(centerX + 10, y + 44, centerW - 20, 22), promptSub, GameUI.Small);
+                    var promptStyle = new GUIStyle(GameUI.Heading) { alignment = TextAnchor.MiddleCenter };
+                    GUI.Label(new Rect(centerX + 10, centerY + 6, centerW - 20, 24), promptTitle, promptStyle);
 
-                // Animated Work Progress Bar
-                Rect progRect = new Rect(centerX + 16, y + 74, centerW - 32, 18);
-                string progText = WorkProgress.Value > 0 ? $"{Mathf.RoundToInt(WorkProgress.Value * 100)}%" : "";
-                GameUI.ProgressBar(progRect, WorkProgress.Value, GameUI.Gold, progText);
+                    if (Working.Value || WorkProgress.Value > 0.01f)
+                    {
+                        Rect progRect = new Rect(centerX + 16, centerY + 32, centerW - 32, 16);
+                        string progText = WorkProgress.Value > 0 ? $"{Mathf.RoundToInt(WorkProgress.Value * 100)}%" : "";
+                        GameUI.ProgressBar(progRect, WorkProgress.Value, GameUI.Gold, progText);
+                    }
+                }
 
                 // CONTROLS CARD (BOTTOM RIGHT)
-                float ctrlW = 210;
-                GameUI.Card(new Rect(GameUI.Width - ctrlW - 24, y, ctrlW, 136));
-                GUILayout.BeginArea(new Rect(GameUI.Width - ctrlW - 10, y + 10, ctrlW - 20, 118));
+                float ctrlW = 246;
+                GameUI.Card(new Rect(GameUI.Width - ctrlW - 20, y, ctrlW, 84));
+                GUILayout.BeginArea(new Rect(GameUI.Width - ctrlW - 10, y + 8, ctrlW - 20, 70));
                 GUILayout.Label("CONTROLS", GameUI.Heading);
-                GUILayout.Label("[WASD] MOVE     [SPACE] JUMP\n[F] PICK UP     [Q] DROP\n[E] HOLD WORK   [CLICK] PUNCH\n[ESC] PAUSE     [H] HUD MODE", GameUI.Small);
+                var ctrlStyle = new GUIStyle(GameUI.Small) { fontSize = 11 };
+                GUILayout.Label("WASD Move  •  Space Jump\nF Pickup  •  Q Drop  •  E Work\nClick Punch  •  H HUD  •  Esc Menu", ctrlStyle);
                 GUILayout.EndArea();
             }
         }

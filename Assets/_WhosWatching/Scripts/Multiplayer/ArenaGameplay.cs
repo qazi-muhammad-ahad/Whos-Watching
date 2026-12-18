@@ -377,18 +377,19 @@ namespace WhosWatching
                 block.SetColor("_EmissionColor", color * (1.5f * level));
                 stationPads[i].SetPropertyBlock(block);
 
-                // Vertical light beam ("go here" stations get a tall pulsing beam)
+                // Low-profile hovering halo disc above the pad (replaces the tall vertical beam)
                 float size = stationSizes[i];
-                float height = strong ? (carrying ? 9f : 6f) : 2.2f * level;
+                float haloRadius = size * (strong ? 0.92f + 0.08f * pulse : 0.72f);
                 var beam = stationBeams[i];
                 beam.gameObject.SetActive(level > 0.3f && TeamLobby.GameplayAllowed);
-                beam.transform.localScale = new Vector3(size * 0.55f, height * 0.5f, size * 0.55f);
-                beam.transform.position = Checkpoints[i].position + Vector3.up * ((final ? 0.5f : 0.08f) + height * 0.5f);
+                beam.transform.localScale = new Vector3(haloRadius, 0.04f, haloRadius);
+                float baseY = final ? 0.50f : 0.08f;
+                beam.transform.position = Checkpoints[i].position + Vector3.up * (baseY + (strong ? 0.18f + 0.08f * pulse : 0.10f));
                 block.Clear();
                 Color beamCol = Color.Lerp(color, Color.white, 0.35f);
-                beamCol.a = (strong ? 0.16f + 0.12f * pulse : 0.08f) * boost;
+                beamCol.a = (strong ? 0.26f + 0.14f * pulse : 0.12f) * boost;
                 block.SetColor("_BaseColor", beamCol);
-                block.SetColor("_EmissionColor", color * level);
+                block.SetColor("_EmissionColor", color * (level * 1.4f));
                 beam.SetPropertyBlock(block);
 
                 // Real light so the platform and its surroundings are lit up

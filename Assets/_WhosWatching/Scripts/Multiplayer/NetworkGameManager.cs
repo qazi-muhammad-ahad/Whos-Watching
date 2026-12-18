@@ -240,7 +240,7 @@ namespace WhosWatching
                 Debug.Log($"[Who's Watching] Relay Join Code Created: {relayJoinCode}");
 
                 var transport = Network.GetComponent<UnityTransport>();
-                var relayServerData = new RelayServerData(allocation, "udp");
+                var relayServerData = RelayData(allocation.ServerEndpoints, allocation.AllocationIdBytes, allocation.ConnectionData, allocation.ConnectionData, allocation.Key);
                 transport.SetRelayServerData(relayServerData);
 
                 Network.NetworkConfig.ConnectionData = SessionRules.Payload;
@@ -295,7 +295,7 @@ namespace WhosWatching
                 JoinAllocation joinAlloc = await RelayService.Instance.JoinAllocationAsync(targetCode);
 
                 var transport = Network.GetComponent<UnityTransport>();
-                var relayServerData = new RelayServerData(joinAlloc, "udp");
+                var relayServerData = RelayData(joinAlloc.ServerEndpoints, joinAlloc.AllocationIdBytes, joinAlloc.ConnectionData, joinAlloc.HostConnectionData, joinAlloc.Key);
                 transport.SetRelayServerData(relayServerData);
 
                 Network.NetworkConfig.ConnectionData = SessionRules.Payload;
@@ -321,6 +321,16 @@ namespace WhosWatching
             {
                 isPreparingRelay = false;
             }
+        }
+
+        // Builds Relay transport data from an allocation's "udp" endpoint. Uses the explicit constructor that
+        // exists in every Unity Transport version (the Allocation overload was removed in newer Transport).
+        static RelayServerData RelayData(List<RelayServerEndpoint> endpoints, byte[] allocationId, byte[] connectionData, byte[] hostConnectionData, byte[] key)
+        {
+            RelayServerEndpoint endpoint = null;
+            foreach (var e in endpoints) if (e.ConnectionType == "udp") { endpoint = e; break; }
+            if (endpoint == null) throw new InvalidOperationException("Relay allocation has no udp endpoint.");
+            return new RelayServerData(endpoint.Host, (ushort)endpoint.Port, allocationId, connectionData, hostConnectionData, key, endpoint.Secure);
         }
 
         public void StartDedicatedServer(ushort serverPort = 7777)
@@ -680,8 +690,8 @@ namespace WhosWatching
         void DrawPartyChoice(float W, float H)
         {
             DrawFlowHeading(W, 140, "HOW DO YOU WANT TO PLAY?", "Practice alone against bots, or pick where your friends are.");
-            float cw = 360, ch = 270, gap = 30;
-            float x = W * 0.5f - cw * 1.5f - gap, y = 240;
+            float cw = 370, ch = 264, gap = 26;
+            float x = W * 0.5f - cw * 1.5f - gap, y = 246;
             if (GameUI.ChoiceCard(new Rect(x, y, cw, ch), "JUST ME", "SOLO PRACTICE",
                     "Play a full match against bots.\n\nLearn the mechanics at your own pace. No internet needed.", GameUI.ChunkyTeal))
                 partyMode = PartyMode.Solo;

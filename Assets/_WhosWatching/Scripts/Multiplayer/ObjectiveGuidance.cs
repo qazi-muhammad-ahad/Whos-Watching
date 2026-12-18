@@ -432,22 +432,21 @@ namespace WhosWatching
             if (!HasActiveTarget) return;
             Color accent = TypeColor(CurrentType);
 
-            // Compact banner: icon · objective · distance (details only in Detailed HUD)
-            float bannerW = 520, bannerH = GameUI.Details ? 46 : 32;
-            float bannerX = GameUI.Width / 2 - bannerW / 2, bannerY = 84;
-            GameUI.Card(new Rect(bannerX, bannerY, bannerW, bannerH), new Color(0.035f, 0.065f, 0.09f, 0.94f));
-            GameUI.Fill(new Rect(bannerX, bannerY, 32, bannerH), new Color(accent.r * 0.3f, accent.g * 0.3f, accent.b * 0.3f, 0.95f), false);
+            // Compact single-line banner: icon · objective · distance
+            float bannerW = 440, bannerH = 34;
+            float bannerX = GameUI.Width / 2 - bannerW / 2, bannerY = 82;
+            GameUI.Card(new Rect(bannerX, bannerY, bannerW, bannerH), new Color(0.035f, 0.065f, 0.09f, 0.90f));
+            GameUI.Fill(new Rect(bannerX, bannerY, 30, bannerH), new Color(accent.r * 0.3f, accent.g * 0.3f, accent.b * 0.3f, 0.95f), false);
             GameUI.Fill(new Rect(bannerX, bannerY, 3, bannerH), accent, false);
-            var iconStyle = new GUIStyle(GameUI.Heading) { alignment = TextAnchor.MiddleCenter, fontSize = 18 };
+            var iconStyle = new GUIStyle(GameUI.Heading) { alignment = TextAnchor.MiddleCenter, fontSize = 16 };
             iconStyle.normal.textColor = accent;
-            GUI.Label(new Rect(bannerX, bannerY, 32, bannerH), TypeIcon(CurrentType), iconStyle);
+            GUI.Label(new Rect(bannerX, bannerY, 30, bannerH), TypeIcon(CurrentType), iconStyle);
             bool inReach = TargetDistance < ArenaGameplay.Reach + 0.2f;
             string distTag = inReach ? "IN REACH" : $"{Mathf.RoundToInt(TargetDistance)}m";
             var distStyle = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleRight };
             distStyle.normal.textColor = inReach ? GameUI.Mint : GameUI.Cream;
-            GUI.Label(new Rect(bannerX + 40, bannerY + 5, bannerW - 52, 22), PrimaryText, GameUI.Heading);
-            GUI.Label(new Rect(bannerX + bannerW - 100, bannerY + 5, 90, 22), distTag, distStyle);
-            if (GameUI.Details) GUI.Label(new Rect(bannerX + 40, bannerY + 25, bannerW - 52, 18), SecondaryText, GameUI.Small);
+            GUI.Label(new Rect(bannerX + 38, bannerY + 6, bannerW - 120, 22), PrimaryText, GameUI.Heading);
+            GUI.Label(new Rect(bannerX + bannerW - 86, bannerY + 6, 76, 22), distTag, distStyle);
 
             if (playerCamera == null) return;
             Vector2 gui = HudMath.ToGui(playerCamera, TargetWorldPosition + Vector3.up * 1.2f, out bool behind);
