@@ -20,6 +20,8 @@ namespace WhosWatching
         const string KeySensitivity = "WW.MouseSensitivity";
         const string KeyInvertY = "WW.InvertY";
         const string KeyKeyPreset = "WW.KeyPreset";
+        const string KeyScreenFX = "WW.ScreenFX";
+        const string KeyColorBlind = "WW.ColorBlindFX";
 
         // Graphics Cache
         public static Resolution[] AvailableResolutions { get; private set; }
@@ -38,6 +40,12 @@ namespace WhosWatching
         public static float MouseSensitivity = 0.12f;
         public static bool InvertY = false;
         public static int KeyPreset = 0; // 0 = WASD Standard, 1 = ESDF Alternate
+
+        // Gaze screen effects (vignette, flashes, watcher eyes)
+        public static int ScreenFX = 2;          // 0 = Off, 1 = Low, 2 = Full
+        public static bool ColorBlindFX = false;  // blue/orange instead of mint/red
+        public static readonly string[] ScreenFXNames = { "Off", "Low", "Full" };
+        public static float ScreenFXIntensity => ScreenFX <= 0 ? 0f : ScreenFX == 1 ? 0.5f : 1f;
 
         static bool initialized = false;
 
@@ -93,6 +101,8 @@ namespace WhosWatching
             MouseSensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(KeySensitivity, 0.12f), 0.02f, 0.60f);
             InvertY = PlayerPrefs.GetInt(KeyInvertY, 0) != 0;
             KeyPreset = PlayerPrefs.GetInt(KeyKeyPreset, 0);
+            ScreenFX = Mathf.Clamp(PlayerPrefs.GetInt(KeyScreenFX, 2), 0, 2);
+            ColorBlindFX = PlayerPrefs.GetInt(KeyColorBlind, 0) != 0;
 
             ApplyAllSettings();
         }
@@ -145,6 +155,8 @@ namespace WhosWatching
             PlayerPrefs.SetFloat(KeySensitivity, MouseSensitivity);
             PlayerPrefs.SetInt(KeyInvertY, InvertY ? 1 : 0);
             PlayerPrefs.SetInt(KeyKeyPreset, KeyPreset);
+            PlayerPrefs.SetInt(KeyScreenFX, ScreenFX);
+            PlayerPrefs.SetInt(KeyColorBlind, ColorBlindFX ? 1 : 0);
             PlayerPrefs.Save();
         }
 
@@ -156,6 +168,8 @@ namespace WhosWatching
             MouseSensitivity = 0.12f;
             InvertY = false;
             KeyPreset = 0;
+            ScreenFX = 2;
+            ColorBlindFX = false;
             VSync = true;
             FrameRateLimit = -1;
             QualityLevel = Mathf.Min(2, Mathf.Max(0, QualitySettings.names.Length - 1));

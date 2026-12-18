@@ -1,8 +1,9 @@
 # Arena submission controls and rules
 
 Open `Assets/_WhosWatching/Scenes/Arena.unity`. Windows builds use this scene.
-All players must use the same `lan/9-arena-ui` build. Host LAN, join the host's IPv4,
+All players must use the same `lan/10-bots-teamnames` build. Host LAN, join the host's IPv4,
 choose teams/characters, ready everyone, then the host starts the game.
+To play alone, choose **SOLO PRACTICE** (1v1 or 2v2 against bots, Easy/Normal/Hard). Team leaders can name their team in the lobby.
 
 - WASD moves; mouse looks after clicking the arena; Space jumps; Esc releases the mouse.
 - F picks up a nearby crate belonging to your team. Q returns your carried crate to its base.

@@ -90,3 +90,11 @@ These are headless separate processes on one PC, with synthetic input through ow
 - Manual complete UI playthrough and separate-PC LAN remain untested.
 
 
+
+## 2026-12-18 — solo practice + bots, team names, gaze screen effects, objective markers
+- Protocol now `10-bots-teamnames` (new `IsBot`, team-name and roster NetworkVariables; crate carrier is now `PlayerKey`).
+- Unity 6000.3.24f1 was not installed on this machine, so Unity was not opened, no EditMode run in Unity, no build and no smoke test. Instead:
+  - Compiled runtime + EditMode test assemblies with Roslyn against Unity 6000.6 engine DLLs and Netcode 2.13.2 / Collections / InputSystem / Transport assemblies (Relay API stubbed): 0 errors in both.
+  - Ran the pure tests outside Unity with a reflection harness: 52 passed, 0 failed (BotTests, TeamNameTests, HudTests, SessionRulesTests). 2 skipped because they call native `Quaternion.Euler` (LookAngles/LocalMove); their math was checked by hand.
+- Still to do in Unity: open the project (it will import `com.unity.modules.ai` and generate nothing else new; `.meta` files are committed), run `Tools/Unity.ps1 -Action Test`, `-Action Build`, `Tools/ArenaSmoke.ps1`.
+- Manual checks still needed: solo 1v1/2v2 on each difficulty (pickup, place, sabotage, punch, gaze buffs/debuffs, falls, crown/regulation/overtime/draw); runtime NavMesh coverage of the arena (log line `[Bots] Runtime NavMesh built ...`); bots in a LAN lobby + seat swap; team naming as leader/non-leader across peers; results roster after a player leaves; vignette/eyes/arrow/pins at 1280×720 and ultrawide; Screen Effects Off/Low/Full and colour-blind mode.

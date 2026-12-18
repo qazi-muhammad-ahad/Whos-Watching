@@ -37,6 +37,9 @@ namespace WhosWatching
         int lastCompletedA = 0, lastCompletedB = 0;
         bool wasPlaying;
         double lastEndsAt;
+        bool lastFinalUnlocked;
+        int sabotageAlerted = -1;          // checkpoint index we already toasted about
+        Transform ringTransform; Renderer ringRenderer; Material ringMaterial;
 
         void Awake()
         {
@@ -50,24 +53,41 @@ namespace WhosWatching
         {
             if (beaconTransform) Destroy(beaconTransform.gameObject);
             if (beaconMaterial) Destroy(beaconMaterial);
+            if (ringTransform) Destroy(ringTransform.gameObject);
+            if (ringMaterial) Destroy(ringMaterial);
             if (Instance == this) Instance = null;
         }
 
         void CreateBeaconVisual()
         {
-            var beaconObj = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            beaconObj.name = "CartoonObjectiveBeacon";
+            // Floating gem: a cube balanced on a vertex reads as a diamond from every angle.
+            var beaconObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            beaconObj.name = "ObjectiveBeaconGem";
             beaconObj.transform.SetParent(transform, false);
             var col = beaconObj.GetComponent<Collider>();
             if (col) Destroy(col);
-
             beaconTransform = beaconObj.transform;
             beaconRenderer = beaconObj.GetComponent<Renderer>();
-
+            beaconRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             var shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard") ?? Shader.Find("Sprites/Default");
             beaconMaterial = new Material(shader);
+            beaconMaterial.EnableKeyword("_EMISSION");
             beaconRenderer.sharedMaterial = beaconMaterial;
             beaconObj.SetActive(false);
+
+            // Ground ripple that pulses outward from the target.
+            var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            ring.name = "ObjectiveBeaconRipple";
+            ring.transform.SetParent(transform, false);
+            var rc = ring.GetComponent<Collider>();
+            if (rc) Destroy(rc);
+            ringTransform = ring.transform;
+            ringRenderer = ring.GetComponent<Renderer>();
+            ringRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            ringRenderer.receiveShadows = false;
+            ringMaterial = ArenaGameplay.MakeGlowMaterial();
+            ringRenderer.sharedMaterial = ringMaterial;
+            ring.SetActive(false);
         }
 
         void Update()
@@ -83,6 +103,7 @@ namespace WhosWatching
             if (newRound)
             {
                 lastCompletedA = arena.CompletedCount(TeamId.A); lastCompletedB = arena.CompletedCount(TeamId.B);
+                lastFinalUnlocked = false; sabotageAlerted = -1;
             }
             if (newRound)
                 ShowToast($"{lobby.Name(TeamId.A).ToUpperInvariant()}  vs  {lobby.Name(TeamId.B).ToUpperInvariant()}", "Race to the crown!", 3f);
@@ -91,7 +112,7 @@ namespace WhosWatching
             if (!arena || !arena.IsSpawned || !lobby || !lobby.Playing.Value)
             {
                 HasActiveTarget = false;
-                if (beaconTransform) beaconTransform.gameObject.SetActive(false);
+                HideBeacon();
                 return;
             }
 
@@ -101,7 +122,7 @@ namespace WhosWatching
             if (!local || !local.IsSpawned)
             {
                 HasActiveTarget = false;
-                if (beaconTransform) beaconTransform.gameObject.SetActive(false);
+                HideBeacon();
                 return;
             }
 
@@ -130,6 +151,16 @@ namespace WhosWatching
             }
             lastCompletedA = countA;
             lastCompletedB = countB;
+
+            // Crown unlock moment
+            bool unlocked = arena.FinalUnlocked(local.Team.Value);
+            if (unlocked && !lastFinalUnlocked) ShowToast("CROWN UNLOCKED!", "Grab a crate and deliver it to the center crown to win!", 4f);
+            lastFinalUnlocked = unlocked;
+
+            // Our completed station is being sabotaged: warn once per attack
+            int attacked = SabotagedStation(arena, local);
+            if (attacked >= 0 && attacked != sabotageAlerted) ShowToast("STATION UNDER ATTACK!", "An enemy is sabotaging your station. Stop them!", 3f);
+            sabotageAlerted = attacked;
 
             if (toastTimer > 0) toastTimer -= Time.deltaTime;
 
@@ -281,33 +312,92 @@ namespace WhosWatching
             return best;
         }
 
+        void HideBeacon()
+        {
+            if (beaconTransform) beaconTransform.gameObject.SetActive(false);
+            if (ringTransform) ringTransform.gameObject.SetActive(false);
+        }
+
+        public static Color TypeColor(ObjectiveType type) => type switch
+        {
+            ObjectiveType.CaptureFinalCrown => GameUI.Gold,
+            ObjectiveType.SabotageEnemy => new Color(1f, 0.35f, 0.35f),
+            ObjectiveType.DefendOrDistract => GameUI.SkyBlue,
+            _ => GameUI.Mint
+        };
+        public static string TypeIcon(ObjectiveType type) => type switch
+        {
+            ObjectiveType.PickupCrate => "▣",
+            ObjectiveType.DeliverToCheckpoint => "⚑",
+            ObjectiveType.SabotageEnemy => "✖",
+            ObjectiveType.CaptureFinalCrown => "♛",
+            _ => "◆"
+        };
+        public static string TypeVerb(ObjectiveType type) => type switch
+        {
+            ObjectiveType.PickupCrate => "PICK UP",
+            ObjectiveType.DeliverToCheckpoint => "DELIVER",
+            ObjectiveType.SabotageEnemy => "SABOTAGE",
+            ObjectiveType.CaptureFinalCrown => "CROWN",
+            _ => "DEFEND"
+        };
+
         void UpdateBeacon(NetworkPlayer local, TeamLobby lobby)
         {
-            if (!beaconTransform || !HasActiveTarget)
-            {
-                if (beaconTransform) beaconTransform.gameObject.SetActive(false);
-                return;
-            }
-
+            if (!beaconTransform || !HasActiveTarget) { HideBeacon(); return; }
             beaconTransform.gameObject.SetActive(true);
 
-            float floatY = Mathf.Sin(Time.time * 3f) * 0.25f + 1.2f;
-            beaconTransform.position = TargetWorldPosition + Vector3.up * floatY;
-            beaconTransform.rotation = Quaternion.Euler(0, Time.time * 60f, 0);
-
-            float pulse = 0.85f + Mathf.Sin(Time.time * 5f) * 0.15f;
-            beaconTransform.localScale = new Vector3(pulse * 0.8f, 0.25f, pulse * 0.8f);
-
-            Color targetColor = CurrentType switch
-            {
-                ObjectiveType.CaptureFinalCrown => GameUI.Gold,
-                ObjectiveType.SabotageEnemy => new Color(1f, 0.35f, 0.35f),
-                ObjectiveType.PickupCrate => GameUI.Mint,
-                _ => lobby.Color(local.Team.Value)
-            };
-
-            propBlock.SetColor("_BaseColor", Color.Lerp(targetColor, Color.white, 0.3f));
+            Color c = CurrentType == ObjectiveType.DeliverToCheckpoint ? lobby.Color(local.Team.Value) : TypeColor(CurrentType);
+            float t = Time.time;
+            bool crown = CurrentType == ObjectiveType.CaptureFinalCrown;
+            beaconTransform.position = TargetWorldPosition + Vector3.up * (2.3f + Mathf.Sin(t * 2.4f) * 0.18f);
+            beaconTransform.rotation = Quaternion.Euler(0, t * 90f, 0) * Quaternion.Euler(45f, 0, 35.264f);
+            float s = 0.42f * (1f + Mathf.Sin(t * 5f) * 0.05f);
+            beaconTransform.localScale = Vector3.one * s;
+            propBlock.Clear();
+            propBlock.SetColor("_BaseColor", Color.Lerp(c, Color.white, 0.25f));
+            propBlock.SetColor("_EmissionColor", c * 1.6f);
             beaconRenderer.SetPropertyBlock(propBlock);
+
+            if (ringTransform)
+            {
+                ringTransform.gameObject.SetActive(true);
+                float phase = Mathf.Repeat(t * 0.75f, 1f);
+                float size = 0.7f + phase * 2.2f;
+                ringTransform.position = TargetWorldPosition + Vector3.up * (crown ? 0.56f : 0.1f);
+                ringTransform.localScale = new Vector3(size, 0.01f, size);
+                propBlock.Clear();
+                var rc = c; rc.a = 0.5f * (1f - phase);
+                propBlock.SetColor("_BaseColor", rc);
+                propBlock.SetColor("_EmissionColor", c * (1.2f * (1f - phase)));
+                ringRenderer.SetPropertyBlock(propBlock);
+            }
+        }
+
+        // Index of one of the local team's completed stations an enemy is currently working on, or -1.
+        static int SabotagedStation(ArenaGameplay arena, NetworkPlayer local)
+        {
+            var session = NetworkGameManager.Instance;
+            if (!session) return -1;
+            foreach (var p in session.Gaze.Players)
+            {
+                if (!p || !p.IsSpawned || p.Team.Value == local.Team.Value || p.Team.Value == TeamId.None || !p.Working.Value) continue;
+                int i = NearestCheckpoint(arena, p.transform.position, ArenaGameplay.Reach + 1.2f);
+                if (i >= 0 && i != arena.FinalCheckpoint && arena.Teams[i] == local.Team.Value && arena.Completed[i]) return i;
+            }
+            return -1;
+        }
+
+        static int NearestCheckpoint(ArenaGameplay arena, Vector3 pos, float within)
+        {
+            int best = -1; float bestD = within * within;
+            for (int i = 0; i < arena.Checkpoints.Length; i++)
+            {
+                if (!arena.Checkpoints[i]) continue;
+                float d = (arena.Checkpoints[i].position - pos).sqrMagnitude;
+                if (d < bestD) { bestD = d; best = i; }
+            }
+            return best;
         }
 
         public void ShowToast(string title, string subtitle, float duration = 3.5f)
@@ -319,70 +409,179 @@ namespace WhosWatching
 
         public void DrawGUI(Camera playerCamera)
         {
-            if (!HasActiveTarget) return;
+            var arena = ArenaGameplay.Instance;
+            var lobby = TeamLobby.Instance;
+            var session = NetworkGameManager.Instance;
+            var local = session && session.Network.LocalClient?.PlayerObject ?
+                        session.Network.LocalClient.PlayerObject.GetComponent<NetworkPlayer>() : null;
+            if (playerCamera && arena && arena.IsSpawned && lobby && local && arena.Completed.Count == arena.Checkpoints.Length)
+                DrawWorldMarkers(playerCamera, arena, lobby, local);
 
-            // Draw Toast alert if active
+            // Toast
             if (toastTimer > 0)
             {
-                float toastW = 440, toastH = 64;
+                float toastW = 460, toastH = 64;
                 float toastX = GameUI.Width / 2 - toastW / 2;
-                float toastY = 120;
+                float toastY = 132;
                 GameUI.Card(new Rect(toastX, toastY, toastW, toastH), new Color(0.04f, 0.08f, 0.12f, 0.95f));
                 GameUI.Fill(new Rect(toastX, toastY, toastW, 3), GameUI.Gold, false);
                 GUI.Label(new Rect(toastX, toastY + 8, toastW, 26), toastTitle, GameUI.Step);
                 GUI.Label(new Rect(toastX, toastY + 34, toastW, 22), toastSubtitle, GameUI.Small);
             }
 
-            // Draw Objective Guidance Banner (Top Center below scoreboard)
-            float bannerW = 540, bannerH = 46;
-            float bannerX = GameUI.Width / 2 - bannerW / 2;
-            float bannerY = 82;
+            if (!HasActiveTarget) return;
+            Color accent = TypeColor(CurrentType);
 
+            // Compact banner: icon · objective · distance (details only in Detailed HUD)
+            float bannerW = 520, bannerH = GameUI.Details ? 46 : 32;
+            float bannerX = GameUI.Width / 2 - bannerW / 2, bannerY = 84;
             GameUI.Card(new Rect(bannerX, bannerY, bannerW, bannerH), new Color(0.035f, 0.065f, 0.09f, 0.94f));
-            Color accentColor = CurrentType == ObjectiveType.CaptureFinalCrown ? GameUI.Gold :
-                               CurrentType == ObjectiveType.SabotageEnemy ? new Color(1f, 0.35f, 0.35f) : GameUI.Mint;
-            GameUI.Fill(new Rect(bannerX, bannerY, 4, bannerH), accentColor, false);
+            GameUI.Fill(new Rect(bannerX, bannerY, 32, bannerH), new Color(accent.r * 0.3f, accent.g * 0.3f, accent.b * 0.3f, 0.95f), false);
+            GameUI.Fill(new Rect(bannerX, bannerY, 3, bannerH), accent, false);
+            var iconStyle = new GUIStyle(GameUI.Heading) { alignment = TextAnchor.MiddleCenter, fontSize = 18 };
+            iconStyle.normal.textColor = accent;
+            GUI.Label(new Rect(bannerX, bannerY, 32, bannerH), TypeIcon(CurrentType), iconStyle);
+            bool inReach = TargetDistance < ArenaGameplay.Reach + 0.2f;
+            string distTag = inReach ? "IN REACH" : $"{Mathf.RoundToInt(TargetDistance)}m";
+            var distStyle = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleRight };
+            distStyle.normal.textColor = inReach ? GameUI.Mint : GameUI.Cream;
+            GUI.Label(new Rect(bannerX + 40, bannerY + 5, bannerW - 52, 22), PrimaryText, GameUI.Heading);
+            GUI.Label(new Rect(bannerX + bannerW - 100, bannerY + 5, 90, 22), distTag, distStyle);
+            if (GameUI.Details) GUI.Label(new Rect(bannerX + 40, bannerY + 25, bannerW - 52, 18), SecondaryText, GameUI.Small);
 
-            string distTag = TargetDistance < 2.8f ? " [WITHIN REACH]" : $" [{Mathf.RoundToInt(TargetDistance)}m]";
-            GUI.Label(new Rect(bannerX + 16, bannerY + 4, bannerW - 32, 22), PrimaryText + distTag, GameUI.Heading);
-            GUI.Label(new Rect(bannerX + 16, bannerY + 24, bannerW - 32, 18), SecondaryText, GameUI.Small);
-
-            // Screen-Space Off-Screen Radar Arrow Pointer
-            if (playerCamera != null)
+            if (playerCamera == null) return;
+            Vector2 gui = HudMath.ToGui(playerCamera, TargetWorldPosition + Vector3.up * 1.2f, out bool behind);
+            bool off = HudMath.EdgeClamp(gui, behind, new Vector2(GameUI.Width, GameUI.Height), 54, out Vector2 at, out float angle);
+            // Fade as you arrive; the reticle and work bar take over within reach.
+            float fade = Mathf.Clamp01(Mathf.InverseLerp(ArenaGameplay.Reach, ArenaGameplay.Reach + 5f, TargetDistance));
+            if (off)
             {
-                Vector3 screenPos = playerCamera.WorldToScreenPoint(TargetWorldPosition + Vector3.up * 0.8f);
-                bool isBehind = screenPos.z < 0;
+                float a = Mathf.Max(0.45f, fade);
+                Vector2 dir = new(Mathf.Sin(angle * Mathf.Deg2Rad), -Mathf.Cos(angle * Mathf.Deg2Rad));
+                Vector2 tip = at + dir * 26;
+                var ac = accent; ac.a = a;
+                HudTextures.DrawRotated(new Rect(tip.x - 14, tip.y - 14, 28, 28), HudTextures.Arrow, ac, angle);
+                DrawBadge(at, 34, accent, a);
+                var dl = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleCenter, fontSize = 12 };
+                GameUI.OutlinedLabel(new Rect(at.x - 40, at.y + 18, 80, 18), $"{Mathf.RoundToInt(TargetDistance)}m", dl, new Color(1, 1, 1, a), new Color(0, 0, 0, a), 1.5f);
+            }
+            else if (fade > 0.01f)
+            {
+                // On-screen pin: icon + verb + distance, scaled with distance
+                float sc = Mathf.Clamp(1.2f - TargetDistance / 45f, 0.75f, 1.15f);
+                float pw = 120 * sc, ph = 26 * sc;
+                Vector2 top = new(at.x, at.y - 30 * sc);
+                var bg = new Color(0.04f, 0.08f, 0.12f, 0.85f * fade);
+                GameUI.Fill(new Rect(top.x - pw * 0.5f, top.y - ph, pw, ph), bg, false);
+                GameUI.Fill(new Rect(top.x - pw * 0.5f, top.y - ph, pw, 2), new Color(accent.r, accent.g, accent.b, fade), false);
+                var ps = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.RoundToInt(13 * sc) };
+                ps.normal.textColor = new Color(1, 1, 1, fade);
+                GUI.Label(new Rect(top.x - pw * 0.5f, top.y - ph, pw, ph), $"{TypeVerb(CurrentType)}  ·  {Mathf.RoundToInt(TargetDistance)}m", ps);
+                DrawBadge(new Vector2(top.x, top.y + 12 * sc), 26 * sc, accent, fade);
+            }
+        }
 
-                float screenX = screenPos.x / GameUI.Scale;
-                float screenY = (Screen.height - screenPos.y) / GameUI.Scale;
+        static void DrawBadge(Vector2 c, float size, Color accent, float alpha)
+        {
+            HudTextures.DrawTinted(new Rect(c.x - size * 0.5f, c.y - size * 0.5f, size, size), HudTextures.Dot, new Color(0.03f, 0.06f, 0.1f, 0.9f * alpha));
+            var ring = accent; ring.a = alpha;
+            HudTextures.DrawTinted(new Rect(c.x - size * 0.5f, c.y - size * 0.5f, size, size), HudTextures.Ring, ring);
+            var st = new GUIStyle(GameUI.Heading) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.RoundToInt(size * 0.5f) };
+            st.normal.textColor = new Color(accent.r, accent.g, accent.b, alpha);
+            var oi = Instance;
+            GUI.Label(new Rect(c.x - size * 0.5f, c.y - size * 0.5f - 1, size, size), oi ? TypeIcon(oi.CurrentType) : "◆", st);
+        }
 
-                // Check if target is off-screen or behind camera
-                bool offScreen = isBehind || screenX < 40 || screenX > GameUI.Width - 40 || screenY < 40 || screenY > GameUI.Height - 40;
+        // Crate icons, station progress rings, sabotage alert, locked crown.
+        void DrawWorldMarkers(Camera cam, ArenaGameplay arena, TeamLobby lobby, NetworkPlayer local)
+        {
+            TeamId team = local.Team.Value;
+            Color teamColor = lobby.Color(team);
+            Vector2 size = new(GameUI.Width, GameUI.Height);
+            Vector3 me = local.transform.position;
 
-                if (offScreen)
+            // Own-team crates you could pick up
+            if (arena.Carrying(local) < 0 && arena.Crates.Count == arena.CrateHomes.Length)
+                for (int i = 0; i < arena.Crates.Count; i++)
                 {
-                    // Clamp to screen bounds with padding
-                    Vector2 screenCenter = new Vector2(GameUI.Width * 0.5f, GameUI.Height * 0.5f);
-                    Vector2 dir = isBehind ? new Vector2(-screenX + screenCenter.x, -screenY + screenCenter.y) :
-                                            new Vector2(screenX - screenCenter.x, screenY - screenCenter.y);
-                    dir.Normalize();
-
-                    float edgeDist = Mathf.Min(GameUI.Width * 0.44f, GameUI.Height * 0.42f);
-                    Vector2 clampedPos = screenCenter + dir * edgeDist;
-
-                    float arrowSize = 36;
-                    GameUI.Card(new Rect(clampedPos.x - arrowSize * 0.5f, clampedPos.y - arrowSize * 0.5f, arrowSize, arrowSize), accentColor);
-                    GUI.Label(new Rect(clampedPos.x - 30, clampedPos.y - 12, 60, 24), $"{Mathf.RoundToInt(TargetDistance)}m", GameUI.Center);
+                    var crate = arena.Crates[i];
+                    if (arena.CrateTeams[i] != team || !crate.Active || crate.Carrier != ArenaCrate.Nobody) continue;
+                    Vector3 w = arena.CrateHomes[i] + Vector3.up * 0.95f;
+                    float d = Vector3.Distance(me, w);
+                    if (d > 30f || d < 1.6f) continue;
+                    Vector2 g = HudMath.ToGui(cam, w, out bool behind);
+                    if (behind || g.x < 0 || g.x > size.x || g.y < 0 || g.y > size.y) continue;
+                    float s = Mathf.Lerp(24, 15, d / 30f);
+                    HudTextures.DrawTinted(new Rect(g.x - s * 0.5f, g.y - s * 0.5f, s, s), HudTextures.Dot, new Color(0.03f, 0.06f, 0.1f, 0.8f));
+                    var st = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.RoundToInt(s * 0.62f) };
+                    st.normal.textColor = teamColor;
+                    GUI.Label(new Rect(g.x - s * 0.5f, g.y - s * 0.5f - 1, s, s), "▣", st);
                 }
-                else
+
+            // Work progress rings: teammates building, enemies sabotaging your stations
+            var session = NetworkGameManager.Instance;
+            for (int i = 0; i < arena.Checkpoints.Length; i++)
+            {
+                if (!arena.Checkpoints[i]) continue;
+                float mine = 0, theirs = 0;
+                foreach (var p in session.Gaze.Players)
                 {
-                    // Draw on-screen floating 2D target pin
-                    float pinW = 90, pinH = 26;
-                    GameUI.Card(new Rect(screenX - pinW * 0.5f, screenY - 35, pinW, pinH), new Color(0.04f, 0.08f, 0.12f, 0.85f));
-                    GameUI.Fill(new Rect(screenX - pinW * 0.5f, screenY - 35, pinW, 2), accentColor, false);
-                    GUI.Label(new Rect(screenX - pinW * 0.5f, screenY - 34, pinW, pinH), $"{Mathf.RoundToInt(TargetDistance)}m", GameUI.Center);
+                    if (!p || !p.IsSpawned || !p.Working.Value) continue;
+                    if (NearestCheckpoint(arena, p.transform.position, ArenaGameplay.Reach + 1.2f) != i) continue;
+                    if (p.Team.Value == team) mine = Mathf.Max(mine, p.WorkProgress.Value);
+                    else theirs = Mathf.Max(theirs, p.WorkProgress.Value);
+                }
+                bool underAttack = theirs > 0 && arena.Teams[i] == team && arena.Completed[i];
+                if (mine <= 0 && !underAttack) continue;
+                Vector3 w = arena.Checkpoints[i].position + Vector3.up * 1.9f;
+                Vector2 g = HudMath.ToGui(cam, w, out bool behind);
+                bool off = HudMath.EdgeClamp(g, behind, size, 70, out Vector2 at, out float angle);
+                if (underAttack)
+                {
+                    Color red = GazeScreenFX.EnemyColor;
+                    float pulse = 0.65f + 0.35f * Mathf.Sin(Time.time * 9f);
+                    if (off)
+                    {
+                        Vector2 dir = new(Mathf.Sin(angle * Mathf.Deg2Rad), -Mathf.Cos(angle * Mathf.Deg2Rad));
+                        HudTextures.DrawRotated(new Rect(at.x + dir.x * 24 - 13, at.y + dir.y * 24 - 13, 26, 26), HudTextures.Arrow, red, angle);
+                    }
+                    DrawProgressRing(at, 26, theirs, new Color(red.r, red.g, red.b, pulse));
+                    var st = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleCenter, fontSize = 13 };
+                    GameUI.OutlinedLabel(new Rect(at.x - 90, at.y + 30, 180, 20), "UNDER SABOTAGE!", st, red, new Color(0, 0, 0, 0.9f), 1.5f);
+                }
+                else if (!off) DrawProgressRing(at, 24, mine, teamColor);
+            }
+
+            // Locked crown hint
+            int f = arena.FinalCheckpoint;
+            if (f >= 0 && f < arena.Checkpoints.Length && arena.Checkpoints[f] && !arena.FinalUnlocked(team))
+            {
+                Vector3 w = arena.Checkpoints[f].position + Vector3.up * 1.6f;
+                float d = Vector3.Distance(me, w);
+                Vector2 g = HudMath.ToGui(cam, w, out bool behind);
+                if (!behind && d < 40f && g.x > 0 && g.x < size.x && g.y > 0 && g.y < size.y)
+                {
+                    var st = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleCenter, fontSize = 12 };
+                    GameUI.OutlinedLabel(new Rect(g.x - 110, g.y - 10, 220, 20), "♛ LOCKED · build both stations", st,
+                        new Color(GameUI.Muted.r, GameUI.Muted.g, GameUI.Muted.b, 0.9f), new Color(0, 0, 0, 0.8f), 1.5f);
                 }
             }
+        }
+
+        // Ring of dots filled clockwise from the top.
+        static void DrawProgressRing(Vector2 c, float radius, float progress, Color color)
+        {
+            const int N = 28;
+            int lit = Mathf.Clamp(Mathf.RoundToInt(progress * N), 0, N);
+            var dim = new Color(0, 0, 0, 0.55f * color.a);
+            for (int k = 0; k < N; k++)
+            {
+                float a = (k / (float)N) * Mathf.PI * 2f;
+                Vector2 p = c + new Vector2(Mathf.Sin(a), -Mathf.Cos(a)) * radius;
+                HudTextures.DrawTinted(new Rect(p.x - 3, p.y - 3, 6, 6), HudTextures.Dot, k < lit ? color : dim);
+            }
+            var st = new GUIStyle(GameUI.BoldLabel) { alignment = TextAnchor.MiddleCenter, fontSize = 12 };
+            GameUI.OutlinedLabel(new Rect(c.x - 30, c.y - 10, 60, 20), $"{Mathf.RoundToInt(progress * 100)}%", st, Color.white, new Color(0, 0, 0, 0.85f), 1.5f);
         }
     }
 }

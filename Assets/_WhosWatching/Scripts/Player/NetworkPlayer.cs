@@ -67,6 +67,7 @@ namespace WhosWatching
             View.gameObject.SetActive(IsLocalHuman);
             if (IsLocalHuman) VisualRoot.gameObject.SetActive(false);
             if (IsLocalHuman && !View.GetComponent<ArenaHands>()) View.gameObject.AddComponent<ArenaHands>();
+            if (IsLocalHuman) GazeScreenFX.Reset();
             if (IsServer && ArenaGameplay.Instance && ArenaGameplay.Instance.IsSpawned) ArenaGameplay.Instance.Respawn(this);
             Debug.Log($"WW_SPAWN owner={OwnerClientId} local={IsLocalHuman} bot={Bot} server={IsServer}");
         }
@@ -332,6 +333,9 @@ namespace WhosWatching
             {
                 var arena = ArenaGameplay.Instance;
 
+                // Gaze feedback first, so it sits behind the rest of the HUD.
+                GazeScreenFX.Draw(this);
+
                 // Interactive target detection for dynamic reticle
                 bool interactiveAim = false;
                 if (arena != null)
@@ -352,6 +356,8 @@ namespace WhosWatching
                 }
 
                 GameUI.Reticle(interactiveAim);
+                GazeScreenFX.DrawReticleState(this);
+                GazeScreenFX.DrawWatchers(this, View);
                 Minimap.Draw(this);
 
                 // Draw intelligent objective guidance

@@ -288,7 +288,7 @@ namespace WhosWatching
         }
 
         // Transparent glow material (URP Unlit if available, Lit + emission otherwise).
-        static Material MakeGlowMaterial()
+        public static Material MakeGlowMaterial()
         {
             var shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Universal Render Pipeline/Lit");
             var m = new Material(shader) { renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent };

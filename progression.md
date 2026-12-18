@@ -13,7 +13,7 @@ Comprehensive UI/UX Upgrade completed (2026-10-25). Features implemented:
 - README.md is the current developer tuning guide: Inspector versus code settings, actual defaults, movement/gaze/punch/work/round rules, audio, names/UI, appearance, project/build settings and tuning recipes. User's cross-network connectivity question was intentionally excluded.
 - Docs/ArenaGameplay.md is the player/control/audio-assignment guide.
 - Main scene: Assets/_WhosWatching/Scenes/Arena.unity. Build: Builds/Windows/WhosWatching.exe plus adjacent runtime/data folders.
-- Matching-peer protocol: whos-watching/lan/9-arena-ui.
+- Matching-peer protocol: whos-watching/lan/10-bots-teamnames.
 
 ## Implemented gameplay
 - Three usable crates per team, including carried supply; two owned checkpoints unlock the shared middle objective. Placement consumes; sabotage restores supply. Crates return on Q, fall, hit or disconnect.

@@ -5,7 +5,7 @@ Developer tuning guide for the current Arena game, updated 2026-10-18.
 **Unity:** 6000.3.23f1, Universal Render Pipeline.
 **Main scene:** `Assets/_WhosWatching/Scenes/Arena.unity`.
 **Build output:** `Builds/Windows/WhosWatching.exe` plus its adjacent data/runtime files.
-**Current compatibility token:** `whos-watching/lan/9-arena-ui`.
+**Current compatibility token:** `whos-watching/lan/10-bots-teamnames`.
 
 This guide distinguishes **Inspector settings** from **code settings**. Not every mechanic has an Inspector slider. Numbers described as code settings must be changed in the indicated script, compiled and rebuilt.
 
@@ -44,6 +44,10 @@ All paths in this README are relative to the repository root. In tables, **Scrip
 | Player name rules | `NetworkPlayer.CleanName()` / `SetDisplayNameRpc()` |
 | Team colors | `Scripts/Multiplayer/TeamPalette.cs` |
 | Player limits and lobby rules | `SessionRules.cs`, `TeamLobby.cs` |
+| Solo practice, bots and bot difficulty | `Scripts/Multiplayer/Bots/` (see section 13) |
+| Team names and the results roster | `TeamLobby.cs` (names), `ArenaGameplay.cs` (roster, results) |
+| Buff/debuff screen effects, watcher eyes | `Scripts/Player/GazeScreenFX.cs`, textures in `HudArt.cs` |
+| Objective arrow, pins, beacon, station alerts | `Scripts/Multiplayer/ObjectiveGuidance.cs` |
 | Resolution, rendering, physics, input project settings | **Edit → Project Settings**; see section 10 |
 
 ## 2. Movement, jumping, camera and input
@@ -327,11 +331,36 @@ These screens use **IMGUI**, drawn from code. There is no Canvas/prefab UI hiera
 
 ### Lobby/session rules
 
-`TeamLobby.cs` controls team switching, leader/color selection, readiness, start requirements and returning to lobby. Capacity is two per team in `HasTeamSpace()`; total capacity is four in `SessionRules.Capacity`. The start requires players on both teams and everyone ready. Switching teams clears readiness; changing character clears that player's readiness; color changes clear that team's readiness.
+`TeamLobby.cs` controls team switching, leader/color/name selection, readiness, start requirements and returning to lobby. Capacity is two per team in `HasTeamSpace()`; total capacity is four in `SessionRules.Capacity`, **bots included**. The start requires players on both teams, at least one human, and every human ready (bots are always ready). Humans lead their team before bots. Picking a full team whose seat is held by a bot swaps that bot to the human's old team. Switching teams clears readiness; changing character clears that player's readiness; color changes clear that team's readiness.
 
 Increasing capacity is a coordinated code change: update team limits, spawn spacing, gaze target storage (currently three outgoing IDs), UI and tests. Do not just increase `Capacity`.
 
 Transport port defaults to 7777 in `NetworkGameManager`; lobby address/port are editable fields. Connection timeout is 10 seconds; reservations are 10 seconds. The scene **Networking → Network Manager** configuration has Tick Rate 30 and Client Connection Buffer Timeout 10. Matching builds use `SessionRules.Protocol`; change the token when altering network schemas. Runtime transport configuration is applied by `StartSession()`, so Inspector transport values may be overwritten.
+
+### Team names
+
+The **team leader** names the team in the lobby (text field, **SET**, or **RANDOM**). Others see it read-only. Rules are in `TeamLobby.CleanTeamName()` / `SetTeamName()`: 16 characters max (`TeamLobby.MaxTeamName`), the same characters as player names, spaces collapsed, no copy of the other team's name (ignoring case), lobby only. Renaming clears that team's ready flags. An empty name falls back to `<Palette colour> Team`, so the default follows the chosen colour. `TeamLobby.RandomNames` holds the random list and `TeamLobby.BlockedWords` is an empty hook for a profanity filter. The leader's last name is saved as `WW.TeamName` and applied again when they next lead a team.
+
+Names are **display only**: spawns, crates, checkpoints, tints and win logic always use `TeamId` A/B. When a match ends, the server copies the team names and rosters into `ArenaGameplay.ResultNameA/B` and `RosterA/B`. The results screen ("NAME WINS!", winning players, both teams side by side) therefore still lists players who leave afterwards. The copy is cleared in `ResetRound()`.
+
+### Gaze screen effects
+
+`GazeScreenFX.cs` draws local-only feedback from the replicated `GazeState`. Nothing is sent over the network.
+
+| Effect | Where / tuning |
+| --- | --- |
+| Edge vignette: mint = allies watching, red/purple heartbeat = enemies | `Strength()` (1/2/3+ watchers = 0.5/0.75/0.9), `Draw()`; texture `HudTextures.Vignette` (centre ~60% clear) |
+| Anti-flicker hold, fade in/out | `Hold` 0.25 s, `EaseIn` 0.22 s, `EaseOut` 0.32 s |
+| "BOOSTED ×1.35" / "WATCHED! ×0.75" pop + flash | `Step()` / `Pop()` |
+| Movement multiplier chip under the reticle | `DrawReticleState()` |
+| Reticle rings: you are boosting an ally / staring at an enemy | `DrawReticleState()` |
+| Eye over anyone watching you, or an edge eye pointing at them | `DrawWatchers()` (reads each player's `Gaze.Target0..2`) |
+
+Settings: **Screen Effects** Off/Low/Full (`WW.ScreenFX`) and **Colour-blind effects** blue/orange (`WW.ColorBlindFX`), in Graphics settings and the in-match settings. The watcher eyes and the multiplier chip stay on when effects are Off, because they carry information.
+
+### Objective markers
+
+`ObjectiveGuidance.cs` shows a compact banner (icon, objective, distance; the hint line only in Detailed HUD), a rotating edge arrow with an icon and distance when the target is off-screen, and an on-screen pin ("PICK UP · 12m") that fades out within reach. It also draws a floating gem beacon with a ground ripple, icons over your team's available crates, a work-progress ring over stations your team is working on, a red **UNDER SABOTAGE!** ring and edge arrow plus a toast when an enemy works on your completed station, a "LOCKED" hint on the crown, and a **CROWN UNLOCKED!** toast. Colours and icons come from `TypeColor()` / `TypeIcon()` / `TypeVerb()`.
 
 ## 10. Unity project and build settings
 
@@ -392,3 +421,18 @@ The older Jump/Appearance/Gaze probe tools remain available, but some use assump
 After tuning: confirm positive work durations; test both teams and both characters; test one buff/debuff; place/sabotage a checkpoint; fall while carrying; verify final/timeout/overtime rules; check Detailed and Essentials modes and long names. Confirm sounds after assigning real clips—empty-slot tests cannot establish audible balance.
 
 Distribute the **whole `Builds/Windows` folder**, not the executable alone. Rebuild after changing scene/prefab/audio assignments so the output includes them. Current validation and remaining manual checks are tracked in [progression.md](progression.md); player controls and quick audio setup are in [Docs/ArenaGameplay.md](Docs/ArenaGameplay.md).
+
+## 13. Solo practice and bots
+
+**Play → SOLO PRACTICE** lets one person play: pick **1v1** or **2v2** (bot teammate) and **Easy / Normal / Hard**, then start. Solo hosts on loopback only (`127.0.0.1`, ports 7790–7795). Every other connection is refused, and no internet or Relay is needed. The lone human is always ready. The pause menu and results screen add **Restart / Play again**. In any LAN/online lobby the host also gets **PRACTICE BOTS**: a difficulty toggle, **+ BOT → team** buttons, and a ✕ on each bot to remove it.
+
+| Piece | File | Notes |
+| --- | --- | --- |
+| Spawning, names, solo fill, removal | `Bots/BotManager.cs` | Bots are normal `NetworkPlayer` objects spawned by the server (`IsBot` = true). Difficulty is saved as `WW.BotDifficulty`. |
+| Decisions (pure, unit-tested) | `Bots/BotPlanner.cs` | Order of priority: carry → crown if unlocked, else deliver; overtime → sabotage; supply run; sabotage roll; escort the human teammate; defend. |
+| Difficulty numbers | `BotTuning.For()` in `BotPlanner.cs` | Reaction time, turn rate, aim wobble, walk speed (`MoveScale`; Easy walks at 72%), punch chance, sabotage/escort/stare tendencies. |
+| Movement, aiming, gaze, punching | `Bots/BotBrain.cs` | Sends only move/look/work input through `NetworkPlayer.ServerApplyBotInput()` and calls the same server actions (`ServerJump/Punch/Pickup`). Holds stares for 1.5–3 s so the gaze lock lands. Escorts keep the human in view to buff them. Stuck detection jumps, sidesteps, then skips a target for 6 s. |
+| Pathfinding | `Bots/BotNav.cs` | Bakes a NavMesh at runtime from the arena colliders (built-in `com.unity.modules.ai`; no scene asset). Agent radius 0.4, height 2, step 0.35, slope 45°. If baking fails, bots steer straight and jump when stuck. |
+
+**Important for code changes:** server-spawned bots are *owned by the host*, so on the host `IsOwner` is true for bots. Use `NetworkPlayer.IsLocalHuman` for anything that belongs to the person at the keyboard (camera, HUD, input, local sounds). Per-player gameplay state is keyed on `NetworkPlayer.PlayerKey` (the `NetworkObjectId`), never on `OwnerClientId`: crate carrier, work targets and spawn slots all use it.
+

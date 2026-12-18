@@ -1279,6 +1279,21 @@ namespace WhosWatching
             Rect vr = GUILayoutUtility.GetRect(w, 38);
             bool nv = GameUI.Toggle(vr, "VSync", GameSettings.VSync);
             if (nv != GameSettings.VSync) { GameSettings.VSync = nv; GameSettings.ApplyGraphics(); }
+
+            GUILayout.Space(10);
+            DrawScreenFXSettings(w);
+        }
+
+        // Gaze screen effects: shared by the main and the in-match settings.
+        static void DrawScreenFXSettings(float w)
+        {
+            Rect fr = GUILayoutUtility.GetRect(w, 42);
+            GameUI.CycleButton(fr, "Screen Effects", GameSettings.ScreenFXNames, GameSettings.ScreenFX, out int nfx);
+            if (nfx != GameSettings.ScreenFX) { GameSettings.ScreenFX = nfx; GameSettings.SaveSettings(); }
+            GUILayout.Space(6);
+            Rect cr = GUILayoutUtility.GetRect(w, 38);
+            bool ncb = GameUI.Toggle(cr, "Colour-blind effects (blue / orange)", GameSettings.ColorBlindFX);
+            if (ncb != GameSettings.ColorBlindFX) { GameSettings.ColorBlindFX = ncb; GameSettings.SaveSettings(); }
         }
 
         void DrawAudioSettings(float w)
@@ -1528,6 +1543,10 @@ namespace WhosWatching
             Rect ir = GUILayoutUtility.GetRect(w, 32);
             bool ni = GameUI.Toggle(ir, "Invert Y", GameSettings.InvertY);
             if (ni != GameSettings.InvertY) { GameSettings.InvertY = ni; GameSettings.SaveSettings(); }
+
+            GUILayout.Space(8);
+            GameUI.SectionHeader("SCREEN EFFECTS", GameUI.Mint, w);
+            DrawScreenFXSettings(w);
 
             GUILayout.Space(14);
             if (GameUI.Button("CLOSE & RESUME", GameUI.Gold, GUILayout.Height(44)))
