@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -28,6 +29,11 @@ namespace WhosWatching
         public NetworkVariable<bool> Finished = new(false);
         public NetworkVariable<bool> Overtime = new(false);
         public NetworkVariable<TeamId> Winner = new(TeamId.None);
+        // Taken by the server the moment the match ends, so the results still show players who leave.
+        // Roster lines are "name\tcharacter\tbot" separated by '\n'.
+        public NetworkVariable<FixedString512Bytes> RosterA = new(default), RosterB = new(default);
+        public NetworkVariable<FixedString64Bytes> ResultNameA = new(default), ResultNameB = new(default);
+        bool rosterTaken;
         public const double RoundSeconds = 300;
         public const double OvertimeSeconds = 180;
         public Vector3[] CrateHomes = Array.Empty<Vector3>();
@@ -67,6 +73,8 @@ namespace WhosWatching
             if (!IsServer) return;
             Completed.Clear(); Crates.Clear(); workTargets.Clear();
             Finished.Value = false; Overtime.Value = false; Winner.Value = TeamId.None;
+            RosterA.Value = default; RosterB.Value = default; ResultNameA.Value = default; ResultNameB.Value = default;
+            rosterTaken = false;
             EndsAt.Value = NetworkManager.ServerTime.Time + RoundSeconds;
             for (int i = 0; i < Checkpoints.Length; i++)
                 Completed.Add(false);
@@ -196,7 +204,45 @@ namespace WhosWatching
                 }
                 p.WorkProgress.Value = 0; p.WorkCycles.Value++; workTargets.Remove(p.PlayerKey);
             }
+            if (Finished.Value && !rosterTaken) TakeRosterSnapshot();
         }
+        void TakeRosterSnapshot()
+        {
+            rosterTaken = true;
+            var lobby = TeamLobby.Instance;
+            ResultNameA.Value = new FixedString64Bytes(lobby ? lobby.Name(TeamId.A) : "Team A");
+            ResultNameB.Value = new FixedString64Bytes(lobby ? lobby.Name(TeamId.B) : "Team B");
+            var a = new System.Text.StringBuilder(); var b = new System.Text.StringBuilder();
+            foreach (var p in NetworkGameManager.Instance.Gaze.Players)
+            {
+                if (!p || !p.IsSpawned) continue;
+                var sb = p.Team.Value == TeamId.A ? a : p.Team.Value == TeamId.B ? b : null;
+                if (sb == null) continue;
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(p.DisplayName.Value.ToString()).Append('\t').Append(p.Character.Value == CharacterId.Ghost ? "Ghost" : "Devil").Append('\t').Append(p.Bot ? "1" : "0");
+            }
+            RosterA.Value = Fixed512(a.ToString()); RosterB.Value = Fixed512(b.ToString());
+        }
+        static FixedString512Bytes Fixed512(string s)
+        {
+            // Four 16-character names fit easily; clamp defensively instead of throwing on overflow.
+            while (System.Text.Encoding.UTF8.GetByteCount(s) > FixedString512Bytes.UTF8MaxLengthInBytes) s = s.Substring(0, s.Length - 1);
+            return new FixedString512Bytes(s);
+        }
+        public struct RosterEntry { public string Name, Character; public bool Bot; }
+        public static List<RosterEntry> ParseRoster(string encoded)
+        {
+            var list = new List<RosterEntry>();
+            if (string.IsNullOrEmpty(encoded)) return list;
+            foreach (var line in encoded.Split('\n'))
+            {
+                var f = line.Split('\t');
+                if (f.Length == 0 || f[0].Length == 0) continue;
+                list.Add(new RosterEntry { Name = f[0], Character = f.Length > 1 ? f[1] : "", Bot = f.Length > 2 && f[2] == "1" });
+            }
+            return list;
+        }
+        public static string Fit(string s, int max) => string.IsNullOrEmpty(s) || s.Length <= max ? s : s.Substring(0, max - 1) + "…";
         static bool PlayerPresent(ulong key)
         {
             foreach (var p in NetworkGameManager.Instance.Gaze.Players)
@@ -380,6 +426,25 @@ namespace WhosWatching
             }
             UpdateStationHighlights();
         }
+        void DrawTeamResult(Rect r, TeamId team, string name, List<RosterEntry> roster, TeamId winner)
+        {
+            bool lost = winner != TeamId.None && winner != team;
+            Color c = TeamLobby.Instance.Color(team);
+            GameUI.Card(r, lost ? new Color(0.03f, 0.04f, 0.07f, 0.9f) : GameUI.PanelLight);
+            GameUI.Fill(new Rect(r.x, r.y, 6, r.height), lost ? Color.Lerp(c, Color.gray, 0.6f) : c, false);
+            GUI.color = lost ? new Color(1, 1, 1, 0.55f) : Color.white;
+            GUI.Label(new Rect(r.x + 18, r.y + 10, r.width - 110, 24), Fit(name.ToUpperInvariant(), 16), GameUI.Heading);
+            GUI.Label(new Rect(r.xMax - 96, r.y + 12, 84, 22), $"{Score(team)} BUILT", GameUI.BoldLabel);
+            if (winner == team) GUI.Label(new Rect(r.x + 18, r.y + 34, r.width - 30, 18), "★ WINNERS", GameUI.Small);
+            float ly = r.y + 58;
+            if (roster.Count == 0) GUI.Label(new Rect(r.x + 18, ly, r.width - 30, 20), "(nobody)", GameUI.Small);
+            foreach (var e in roster)
+            {
+                GUI.Label(new Rect(r.x + 18, ly, r.width - 30, 22), $"{e.Name}  ·  {e.Character}{(e.Bot ? "  ·  BOT" : "")}", GameUI.BoldLabel);
+                ly += 24;
+            }
+            GUI.color = Color.white;
+        }
         public string Score(TeamId team)
         {
             int done = 0, total = 0;
@@ -406,14 +471,14 @@ namespace WhosWatching
                     Color colA = TeamLobby.Instance.Color(TeamId.A);
                     GameUI.Card(new Rect(x + 10, 22, 160, 48), Color.Lerp(colA, GameUI.Ink, 0.4f));
                     GameUI.Fill(new Rect(x + 10, 22, 6, 48), colA, false);
-                    GUI.Label(new Rect(x + 22, 26, 140, 22), "TEAM A", GameUI.BoldLabel);
+                    GUI.Label(new Rect(x + 22, 26, 144, 22), Fit(TeamLobby.Instance.Name(TeamId.A).ToUpperInvariant(), 14), GameUI.BoldLabel);
                     GUI.Label(new Rect(x + 22, 46, 140, 20), $"{Score(TeamId.A)} BUILT", GameUI.Small);
 
                     // Team B capsule
                     Color colB = TeamLobby.Instance.Color(TeamId.B);
                     GameUI.Card(new Rect(x + w - 170, 22, 160, 48), Color.Lerp(colB, GameUI.Ink, 0.4f));
                     GameUI.Fill(new Rect(x + w - 170, 22, 6, 48), colB, false);
-                    GUI.Label(new Rect(x + w - 158, 26, 140, 22), "TEAM B", GameUI.BoldLabel);
+                    GUI.Label(new Rect(x + w - 158, 26, 144, 22), Fit(TeamLobby.Instance.Name(TeamId.B).ToUpperInvariant(), 14), GameUI.BoldLabel);
                     GUI.Label(new Rect(x + w - 158, 46, 140, 20), $"{Score(TeamId.B)} BUILT", GameUI.Small);
 
                     // Center Round Timer & Subtitle
@@ -430,46 +495,54 @@ namespace WhosWatching
                 {
                     // Dark celebration vignette
                     GameUI.Fill(new Rect(0, 0, GameUI.Width, GameUI.Height), new Color(0.015f, 0.035f, 0.065f, 0.85f), false);
-                    float w = 620, h = 420;
+                    float w = 680, h = 470;
                     float x = GameUI.Width * 0.5f - w * 0.5f, y = GameUI.Height * 0.5f - h * 0.5f;
+                    var lobby = TeamLobby.Instance;
+                    TeamId win = Winner.Value;
+                    string nameA = ResultNameA.Value.Length > 0 ? ResultNameA.Value.ToString() : lobby.Name(TeamId.A);
+                    string nameB = ResultNameB.Value.Length > 0 ? ResultNameB.Value.ToString() : lobby.Name(TeamId.B);
+                    Color winColor = win == TeamId.None ? GameUI.Mint : lobby.Color(win);
 
                     GameUI.Card(new Rect(x, y, w, h));
-                    GameUI.Fill(new Rect(x, y, w, 4), Winner.Value == TeamId.None ? GameUI.Mint : GameUI.Gold, false);
+                    GameUI.Fill(new Rect(x, y, w, 4), win == TeamId.None ? GameUI.Mint : winColor, false);
 
                     // Draw Logo on top of result card
-                    GameUI.DrawLogo(new Rect(x + w * 0.5f - 140, y + 16, 280, 64));
+                    GameUI.DrawLogo(new Rect(x + w * 0.5f - 130, y + 12, 260, 58));
 
-                    GUI.Label(new Rect(x + 20, y + 84, w - 40, 26), "ROUND COMPLETE", GameUI.Overline);
-                    string winText = Winner.Value == TeamId.None ? "IT'S A DRAW!" : $"TEAM {Winner.Value} WINS!";
-                    GUI.Label(new Rect(x + 20, y + 108, w - 40, 56), winText, GameUI.Display);
+                    GUI.Label(new Rect(x + 20, y + 72, w - 40, 24), Overtime.Value ? "DECIDED IN OVERTIME" : "ROUND COMPLETE", GameUI.Overline);
+                    string winText = win == TeamId.None ? "IT'S A DRAW!" : $"{(win == TeamId.A ? nameA : nameB).ToUpperInvariant()} WINS!";
+                    GUI.color = win == TeamId.None ? Color.white : Color.Lerp(winColor, Color.white, 0.35f);
+                    GUI.Label(new Rect(x + 20, y + 94, w - 40, 56), winText, GameUI.Display);
+                    GUI.color = Color.white;
 
-                    string subText = Winner.Value == TeamId.None ?
-                        "Three minutes of overtime. Both sides equally mischievous!" :
-                        "Incredible teamwork and watchful coordination took the crown!";
-                    GUI.Label(new Rect(x + 30, y + 168, w - 60, 40), subText, GameUI.Center);
+                    // Winning crew, by name
+                    var rosterA = ParseRoster(RosterA.Value.ToString());
+                    var rosterB = ParseRoster(RosterB.Value.ToString());
+                    string crew = win == TeamId.None ? "Both sides equally mischievous!" :
+                        string.Join("   •   ", (win == TeamId.A ? rosterA : rosterB).ConvertAll(e => e.Bot ? $"{e.Name} (bot)" : e.Name));
+                    GUI.Label(new Rect(x + 30, y + 150, w - 60, 26), crew, GameUI.Heading);
 
-                    // Scoreboard recap card
-                    float scoreCardW = 400;
-                    GameUI.Card(new Rect(x + w * 0.5f - scoreCardW * 0.5f, y + 215, scoreCardW, 70), GameUI.PanelLight);
-                    GUI.Label(new Rect(x + w * 0.5f - scoreCardW * 0.5f, y + 225, scoreCardW, 24), $"FINAL SCORE: TEAM A [{Score(TeamId.A)}]  vs  TEAM B [{Score(TeamId.B)}]", GameUI.BoldLabel);
-                    GUI.Label(new Rect(x + w * 0.5f - scoreCardW * 0.5f, y + 250, scoreCardW, 22), Overtime.Value ? "Decided in Overtime" : "Regulation Match", GameUI.Small);
+                    // Side-by-side team summary
+                    float colW = (w - 60) * 0.5f, colY = y + 190, colH = 150;
+                    DrawTeamResult(new Rect(x + 20, colY, colW, colH), TeamId.A, nameA, rosterA, win);
+                    DrawTeamResult(new Rect(x + 40 + colW, colY, colW, colH), TeamId.B, nameB, rosterB, win);
 
-                    float btnY = y + 330;
+                    float btnY = y + h - 72;
                     bool solo = NetworkManager.IsServer && NetworkGameManager.Instance && NetworkGameManager.Instance.SoloMode;
                     if (solo)
                     {
-                        if (GameUI.Button(new Rect(x + 20, btnY, 186, 48), "PLAY AGAIN", GameUI.Mint))
+                        if (GameUI.Button(new Rect(x + 30, btnY, 200, 48), "PLAY AGAIN", GameUI.Mint))
                             TeamLobby.Instance.RestartMatch();
-                        if (GameUI.Button(new Rect(x + 217, btnY, 186, 48), "BACK TO LOBBY", GameUI.Gold))
+                        if (GameUI.Button(new Rect(x + 240, btnY, 200, 48), "BACK TO LOBBY", GameUI.Gold))
                             TeamLobby.Instance.ReturnToLobby();
-                        if (GameUI.Button(new Rect(x + 414, btnY, 186, 48), "QUIT", GameUI.Cream))
+                        if (GameUI.Button(new Rect(x + 450, btnY, 200, 48), "QUIT", GameUI.Cream))
                             NetworkGameManager.Instance.Stop();
                     }
                     else
                     {
-                        if (NetworkManager.IsServer && GameUI.Button(new Rect(x + 35, btnY, 260, 48), "BACK TO LOBBY", GameUI.Gold))
+                        if (NetworkManager.IsServer && GameUI.Button(new Rect(x + 60, btnY, 260, 48), "BACK TO LOBBY", GameUI.Gold))
                             TeamLobby.Instance.ReturnToLobby();
-                        if (GameUI.Button(new Rect(NetworkManager.IsServer ? x + 325 : x + 180, btnY, 260, 48), "LEAVE MATCH", GameUI.Cream))
+                        if (GameUI.Button(new Rect(NetworkManager.IsServer ? x + 360 : x + 210, btnY, 260, 48), "LEAVE MATCH", GameUI.Cream))
                             NetworkGameManager.Instance.Stop();
                     }
                 }

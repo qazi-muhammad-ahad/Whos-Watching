@@ -47,6 +47,12 @@ namespace WhosWatching
         bool soloTwoVsTwo;
         public bool SoloMode => soloMode;
 
+        // Team naming (leader only, in the lobby)
+        string teamNameDraft = "";
+        TeamId draftTeam = TeamId.None;
+        TeamId savedNameAppliedFor = TeamId.None;
+        const string KeyTeamName = "WW.TeamName";
+
         // 0=Title, 1=Lobby, 2=Settings, 3=HowToPlay
         int screen = 0;
         bool pauseSettingsOpen;
@@ -364,6 +370,19 @@ namespace WhosWatching
             if (MenuCamera) MenuCamera.gameObject.SetActive(!Network.IsConnectedClient || !TeamLobby.GameplayAllowed);
             var local = Network.LocalClient?.PlayerObject?.GetComponent<NetworkPlayer>();
             if (local && local.View) local.View.gameObject.SetActive(TeamLobby.GameplayAllowed);
+
+            // A leader's last custom team name is applied once when they lead a team that has none yet.
+            if (local && TeamLobby.Instance && TeamLobby.Instance.IsSpawned && TeamLobby.Instance.InLobby && TeamLobby.Instance.IsLeader(local))
+            {
+                TeamId t = local.Team.Value;
+                string saved = PlayerPrefs.GetString(KeyTeamName, "");
+                if (savedNameAppliedFor != t && (t == TeamId.A || t == TeamId.B))
+                {
+                    savedNameAppliedFor = t;
+                    if (saved.Length > 0 && TeamLobby.Instance.CustomName(t).Length == 0) local.SetTeamNameRpc(saved);
+                }
+            }
+            else if (!Network.IsListening) savedNameAppliedFor = TeamId.None;
 
             // Solo: fill the teams with bots once the lobby exists; the lone human is always ready.
             if (soloMode && Network.IsServer && local && TeamLobby.Instance && TeamLobby.Instance.IsSpawned && TeamLobby.Instance.InLobby)
@@ -935,9 +954,10 @@ namespace WhosWatching
 
                     Color tColor = lobby.Color(team);
                     string marker = isMyTeam ? "★ " : "";
-                    if (GameUI.ModernButton(rTeam, $"{marker}TEAM {team}  ({cnt}/2)", isMyTeam ? tColor : GameUI.PanelLight, isMyTeam))
+                    if (GameUI.ModernButton(rTeam, $"{marker}{ArenaGameplay.Fit(lobby.Name(team).ToUpperInvariant(), 13)}  ({cnt}/2)", isMyTeam ? tColor : GameUI.PanelLight, isMyTeam))
                     {
-                        if (!isMyTeam && hasSpace) local.SelectTeamRpc(team);
+                        // A full side can still be joined by taking a bot's seat.
+                        if (!isMyTeam && (hasSpace || BotOn(team))) local.SelectTeamRpc(team);
                     }
                 }
                 cy += 54;
@@ -970,6 +990,10 @@ namespace WhosWatching
                     }
                 }
                 cy += 38;
+
+                // Team name: leader edits, everyone else sees it.
+                DrawTeamNameRow(lobby, local, cx, cy, cw);
+                cy += 42;
 
                 // Ready Button (solo: the lone human is always ready)
                 if (!soloMode)
@@ -1035,7 +1059,7 @@ namespace WhosWatching
                     var pStyle = new GUIStyle(GameUI.BoldLabel);
                     pStyle.normal.textColor = Color.white;
                     GUI.Label(new Rect(rPlayer.x + 12, rPlayer.y + 6, rPlayer.width - 100, 20),
-                        $"{p.DisplayName.Value} (Team {p.Team.Value})", pStyle);
+                        $"{p.DisplayName.Value}  ·  {(lobby ? ArenaGameplay.Fit(lobby.Name(p.Team.Value), 14) : "")}", pStyle);
 
                     var rStyle = new GUIStyle(GameUI.Small);
                     rStyle.normal.textColor = readyCol;
@@ -1082,7 +1106,54 @@ namespace WhosWatching
             DrawStepCard(new Rect(rcx, rcy, rcw, 44), "03", "CLAIM THE CROWN", "First team to crown WINS!", GameUI.HotOrange);
         }
 
-        static string TeamLabel(TeamLobby lobby, TeamId team) => team == TeamId.B ? "TEAM B" : "TEAM A";
+        static string TeamLabel(TeamLobby lobby, TeamId team) => ArenaGameplay.Fit(lobby.Name(team).ToUpperInvariant(), 9);
+        bool BotOn(TeamId team) { foreach (var p in Gaze.Players) if (p && p.Bot && p.Team.Value == team) return true; return false; }
+
+        void DrawTeamNameRow(TeamLobby lobby, NetworkPlayer local, float cx, float cy, float cw)
+        {
+            TeamId team = local.Team.Value;
+            if (team != TeamId.A && team != TeamId.B) return;
+            if (!lobby.IsLeader(local))
+            {
+                GUI.Label(new Rect(cx, cy + 6, cw, 22), $"TEAM NAME:  {lobby.Name(team).ToUpperInvariant()}   (leader names the team)", GameUI.Small);
+                return;
+            }
+            if (draftTeam != team) { draftTeam = team; teamNameDraft = lobby.CustomName(team); }
+            float setW = 70, rndW = 90, gap = 8;
+            float fw = cw - setW - rndW - gap * 2;
+            Rect field = new Rect(cx, cy, fw, 34);
+            GUI.SetNextControlName("TeamNameField");
+            teamNameDraft = GUI.TextField(field, teamNameDraft ?? "", TeamLobby.MaxTeamName, GameUI.ModernInput);
+            if (string.IsNullOrEmpty(teamNameDraft) && GUI.GetNameOfFocusedControl() != "TeamNameField")
+                GUI.Label(new Rect(field.x + 10, field.y + 7, field.width - 20, 20), $"Name your team ({lobby.Name(team)})", GameUI.Small);
+            bool apply = GameUI.ModernButton(new Rect(field.xMax + gap, cy, setW, 34), "SET", lobby.Color(team));
+            if (GameUI.ModernButton(new Rect(field.xMax + gap * 2 + setW, cy, rndW, 34), "RANDOM", GameUI.PanelLight))
+            {
+                string other = lobby.Name(team == TeamId.A ? TeamId.B : TeamId.A);
+                for (int i = 0; i < 8; i++)
+                {
+                    teamNameDraft = TeamLobby.RandomNames[UnityEngine.Random.Range(0, TeamLobby.RandomNames.Length)];
+                    if (TeamLobby.NameAllowed(teamNameDraft, other)) break;
+                }
+                apply = true;
+            }
+            var e = Event.current;
+            if (e.type == EventType.KeyDown && (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter) &&
+                GUI.GetNameOfFocusedControl() == "TeamNameField") { apply = true; e.Use(); }
+            if (apply)
+            {
+                string clean = TeamLobby.CleanTeamName(teamNameDraft);
+                string other = lobby.Name(team == TeamId.A ? TeamId.B : TeamId.A);
+                if (clean.Length > 0 && !TeamLobby.NameAllowed(clean, other)) Status = "That name is taken by the other team.";
+                else
+                {
+                    teamNameDraft = clean;
+                    local.SetTeamNameRpc(clean);
+                    PlayerPrefs.SetString(KeyTeamName, clean);
+                    Status = clean.Length > 0 ? $"Team name set: {clean}" : "Team name reset to default.";
+                }
+            }
+        }
 
         void DrawStepCard(Rect r, string num, string title, string desc, Color accent)
         {

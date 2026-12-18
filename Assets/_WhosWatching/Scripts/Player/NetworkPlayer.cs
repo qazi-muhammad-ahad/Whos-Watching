@@ -291,6 +291,11 @@ namespace WhosWatching
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         public void SelectColorRpc(byte index) => TeamLobby.Instance.ChooseColor(this,index);
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        public void SetTeamNameRpc(string value)
+        {
+            if (TeamLobby.Instance && value != null && value.Length <= 64) TeamLobby.Instance.SetTeamName(this, value);
+        }
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         public void SelectTeamRpc(TeamId team)
         {
             if (TeamLobby.Instance) TeamLobby.Instance.ChangeTeam(this,team);
@@ -364,14 +369,15 @@ namespace WhosWatching
 
                 GUILayout.BeginArea(new Rect(42, y + 10, 280, 118));
                 string charName = Character.Value == CharacterId.Ghost ? "GHOST" : "DEVIL";
-                GUILayout.Label($"{DisplayName.Value}  •  {charName} (TEAM {Team.Value})", GameUI.Heading);
+                string myTeam = TeamLobby.Instance ? TeamLobby.Instance.Name(Team.Value) : "";
+                GUILayout.Label($"{DisplayName.Value}  •  {charName}", GameUI.Heading);
 
                 // Gaze stats with vibrant badges
                 string cheerText = state.Allies > 0 ? $"★ {state.Allies} CHEERING YOU ON!" : "0 allies watching";
                 string stareText = state.Enemies > 0 ? $"⚠ {state.Enemies} WATCHING YOU" : "0 enemies watching";
                 GUILayout.Label($"{cheerText}   /   {stareText}", GameUI.Small);
                 GUILayout.Label($"MOVE {state.Move:F1}x   •   WORK {state.Work:F1}x   •   PUNCH {PunchMultiplier:F1}x", GameUI.BoldLabel);
-                GUILayout.Label($"Looking at: {state.OutgoingAllies} ally  •  {state.OutgoingEnemies} enemy", GameUI.Small);
+                GUILayout.Label($"{myTeam.ToUpperInvariant()}  •  looking at {state.OutgoingAllies} ally, {state.OutgoingEnemies} enemy", GameUI.Small);
                 GUILayout.EndArea();
 
                 // CENTER ACTION / WORK PROGRESS CARD

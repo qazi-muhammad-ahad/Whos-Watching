@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using System.Linq;
+using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -10,6 +12,16 @@ namespace WhosWatching
         public static TeamLobby Instance { get; private set; }
         public NetworkVariable<byte> ColorA = new(0), ColorB = new(1);
         public NetworkVariable<bool> Playing = new(false);
+        // Custom team names set by each team leader in the lobby. Empty = default "<Colour> Team".
+        // Display only: gameplay always uses TeamId.
+        public NetworkVariable<FixedString64Bytes> NameA = new(default), NameB = new(default);
+        public const int MaxTeamName = 16;
+        public static readonly string[] RandomNames = {
+            "Spooky Squad", "Night Owls", "Eye Spies", "Peek-a-Crew", "Ghost Gang", "Stare Bears",
+            "Blink Brigade", "Side Eyes", "The Lookouts", "Watch Party", "Glare Bears", "Hex Crew"
+        };
+        // Hook for a future profanity filter: lower-case words that are refused in team names.
+        public static readonly HashSet<string> BlockedWords = new();
         public bool InLobby => IsSpawned && !Playing.Value;
         public static bool GameplayAllowed => Instance && Instance.IsSpawned && (Instance.Playing.Value || ProbeBypass) &&
             (!ArenaGameplay.Instance || !ArenaGameplay.Instance.IsSpawned || !ArenaGameplay.Instance.Finished.Value);
@@ -26,7 +38,51 @@ namespace WhosWatching
         public override void OnDestroy() { if (Instance == this) Instance = null; base.OnDestroy(); }
         public override void OnNetworkSpawn()
         {
-            if (IsServer) { ColorA.Value = 0; ColorB.Value = 1; Playing.Value = false; }
+            if (IsServer) { ColorA.Value = 0; ColorB.Value = 1; Playing.Value = false; NameA.Value = default; NameB.Value = default; }
+        }
+        public string CustomName(TeamId team) => team == TeamId.B ? NameB.Value.ToString() : team == TeamId.A ? NameA.Value.ToString() : "";
+        public string Name(TeamId team) => TeamName(CustomName(team), team, Index(team));
+        public static string TeamName(string custom, TeamId team, byte colorIndex)
+        {
+            if (team != TeamId.A && team != TeamId.B) return "Neutral";
+            return string.IsNullOrWhiteSpace(custom) ? TeamPalette.Names[TeamPalette.Valid(colorIndex) ? colorIndex : 0] + " Team" : custom;
+        }
+        // Same characters as player names; runs of spaces collapse; at most 16 characters; "" if nothing usable.
+        public static string CleanTeamName(string value)
+        {
+            var result = new System.Text.StringBuilder();
+            bool space = false;
+            foreach (char c in value ?? "")
+            {
+                if (result.Length >= MaxTeamName) break;
+                if (c == ' ' || char.IsWhiteSpace(c)) { space = result.Length > 0; continue; }
+                if (!(char.IsLetterOrDigit(c) || c == '_' || c == '-')) continue;
+                if (space) { if (result.Length + 1 >= MaxTeamName) break; result.Append(' '); space = false; }
+                result.Append(c);
+            }
+            return result.ToString();
+        }
+        public static bool NameAllowed(string clean, string otherTeamName)
+        {
+            if (string.Equals(clean, otherTeamName, System.StringComparison.OrdinalIgnoreCase)) return false;
+            foreach (var word in clean.ToLowerInvariant().Split(' ', '_', '-'))
+                if (BlockedWords.Contains(word)) return false;
+            return true;
+        }
+        // Leader-only, lobby-only, validated on the server. Empty input resets to the colour default.
+        public bool SetTeamName(NetworkPlayer player, string value)
+        {
+            if (!IsServer || !InLobby || !IsLeader(player)) return false;
+            TeamId team = player.Team.Value;
+            if (team != TeamId.A && team != TeamId.B) return false;
+            string clean = CleanTeamName(value);
+            TeamId other = team == TeamId.A ? TeamId.B : TeamId.A;
+            if (clean.Length > 0 && !NameAllowed(clean, Name(other))) return false;
+            if (clean == CustomName(team)) return true;
+            var stored = new FixedString64Bytes(clean);
+            if (team == TeamId.A) NameA.Value = stored; else NameB.Value = stored;
+            foreach (var p in NetworkGameManager.Instance.Gaze.Players.Where(p => p.Team.Value == team)) p.Ready.Value = false;
+            return true;
         }
         public byte Index(TeamId team) => team == TeamId.B ? ColorB.Value : ColorA.Value;
         public Color Color(TeamId team) => team == TeamId.None ? TeamPalette.Neutral : TeamPalette.Color(Index(team));

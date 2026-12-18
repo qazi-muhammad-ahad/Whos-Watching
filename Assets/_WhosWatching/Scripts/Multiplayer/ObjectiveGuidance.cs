@@ -35,6 +35,8 @@ namespace WhosWatching
         string toastSubtitle = "";
         float toastTimer = 0f;
         int lastCompletedA = 0, lastCompletedB = 0;
+        bool wasPlaying;
+        double lastEndsAt;
 
         void Awake()
         {
@@ -74,6 +76,18 @@ namespace WhosWatching
             var lobby = TeamLobby.Instance;
             var session = NetworkGameManager.Instance;
 
+            bool playingNow = arena && arena.IsSpawned && lobby && lobby.Playing.Value && !arena.Finished.Value;
+            // A new round (start, or a solo restart mid-round) gets a fresh deadline: re-baseline the score toasts.
+            bool newRound = playingNow && (!wasPlaying || (arena.EndsAt.Value - lastEndsAt > 1 && !arena.Overtime.Value));
+            if (arena && arena.IsSpawned) lastEndsAt = arena.EndsAt.Value;
+            if (newRound)
+            {
+                lastCompletedA = arena.CompletedCount(TeamId.A); lastCompletedB = arena.CompletedCount(TeamId.B);
+            }
+            if (newRound)
+                ShowToast($"{lobby.Name(TeamId.A).ToUpperInvariant()}  vs  {lobby.Name(TeamId.B).ToUpperInvariant()}", "Race to the crown!", 3f);
+            wasPlaying = playingNow;
+
             if (!arena || !arena.IsSpawned || !lobby || !lobby.Playing.Value)
             {
                 HasActiveTarget = false;
@@ -96,7 +110,7 @@ namespace WhosWatching
             int countB = arena.CompletedCount(TeamId.B);
             if (countA > lastCompletedA)
             {
-                ShowToast(local.Team.Value == TeamId.A ? "CHECKPOINT SECURED!" : "ENEMY SCORED!", 
+                ShowToast(local.Team.Value == TeamId.A ? "CHECKPOINT SECURED!" : $"{lobby.Name(TeamId.A).ToUpperInvariant()} SCORED!", 
                           local.Team.Value == TeamId.A ? "Great teamwork! Keep advancing!" : "Watch out! Reclaim ground with sabotage!", 3.5f);
             }
             else if (countA < lastCompletedA)
@@ -106,7 +120,7 @@ namespace WhosWatching
             }
             if (countB > lastCompletedB)
             {
-                ShowToast(local.Team.Value == TeamId.B ? "CHECKPOINT SECURED!" : "ENEMY SCORED!",
+                ShowToast(local.Team.Value == TeamId.B ? "CHECKPOINT SECURED!" : $"{lobby.Name(TeamId.B).ToUpperInvariant()} SCORED!",
                           local.Team.Value == TeamId.B ? "Great teamwork! Keep advancing!" : "Watch out! Reclaim ground with sabotage!", 3.5f);
             }
             else if (countB < lastCompletedB)
