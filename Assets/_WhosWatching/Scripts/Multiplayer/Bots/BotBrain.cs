@@ -48,6 +48,7 @@ namespace WhosWatching
             var session = NetworkGameManager.Instance;
             if (!arena || !arena.IsSpawned || !session || !TeamLobby.GameplayAllowed) { Goal = BotGoal.Idle; return; }
             if (arena.Completed.Count != arena.Checkpoints.Length || arena.Crates.Count != arena.CrateHomes.Length) return;
+            BotNav.Ensure(arena); // no-op after the first bake
 
             var difficulty = BotManager.Instance ? BotManager.Instance.Difficulty : BotDifficulty.Normal;
             if (difficulty != appliedDifficulty) { appliedDifficulty = difficulty; tuning = BotTuning.For(difficulty); }
