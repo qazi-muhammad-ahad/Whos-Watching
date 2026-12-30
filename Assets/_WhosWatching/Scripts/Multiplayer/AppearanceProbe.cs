@@ -28,6 +28,15 @@ namespace WhosWatching
             if(now>deadline) { Finish(false); return; }
             var session=NetworkGameManager.Instance; var lobby=TeamLobby.Instance;
             var players=session.Gaze.Players.OrderBy(p=>p.OwnerClientId).ToArray();
+            // The last two clients can receive the finish stage on different frames.
+            // Do not require three players once one has already acknowledged by leaving.
+            if(previous>=13 && players.Length>0 &&
+                players[0].OwnerClientId==Unity.Netcode.NetworkManager.ServerClientId &&
+                players[0].ProbeStage.Value==14)
+            {
+                if(!session.Network.IsServer || players.Length==1) Finish(mask==16383);
+                return;
+            }
             if((players.Length!=4 && !(previous>=7 && players.Length==3)) || !lobby || !lobby.IsSpawned) return;
             var local=players.FirstOrDefault(p=>p.IsOwner); if(!local) return;
             if(originalIndex<0) originalIndex=Array.IndexOf(players,local);
@@ -90,7 +99,6 @@ namespace WhosWatching
                 Debug.Log($"WW_APPEARANCE_WAIT stage={stage} initial={sawInitialSelection} colors={lobby.ColorA.Value}/{lobby.ColorB.Value} playing={lobby.Playing.Value} visuals={CheckVisuals(players,lobby)} roster={string.Join(";",players.Select(p=>$"{p.OwnerClientId}:{p.Team.Value}:{p.Character.Value}:{p.Ready.Value}"))}");
             }
             if(stage==7 && index==1) Finish(mask==127);
-            if(stage==14) Finish(mask==16383);
         }
         static bool CheckVisuals(NetworkPlayer[] players,TeamLobby lobby)
         {
@@ -107,13 +115,18 @@ namespace WhosWatching
                     if(Vector4.Distance(block.GetColor("_BaseColor"),Color.Lerp(slot.BaseColor,lobby.Color(player.Team.Value),slot.Strength))>0.001f) return false;
                 }
             }
+            bool verifiedA=false, verifiedB=false;
             foreach(var tint in FindObjectsByType<TeamTint>(FindObjectsSortMode.None).Where(t=>!t.GetComponentInParent<NetworkPlayer>()))
             foreach(var slot in tint.Slots)
             {
+                // Match TeamTint.ApplyCached: removed meshes and nested variants have no binding here.
+                if(!slot.Renderer || slot.Renderer.GetComponentInParent<TeamTint>()!=tint) continue;
                 slot.Renderer.GetPropertyBlock(block,slot.MaterialIndex);
                 if(Vector4.Distance(block.GetColor("_BaseColor"),Color.Lerp(slot.BaseColor,lobby.Color(tint.Team),slot.Strength))>0.001f) return false;
+                verifiedA |= tint.Team==TeamId.A;
+                verifiedB |= tint.Team==TeamId.B;
             }
-            return true;
+            return verifiedA && verifiedB;
         }
         void Finish(bool passed)
         {

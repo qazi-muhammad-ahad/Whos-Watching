@@ -42,28 +42,31 @@ namespace WhosWatching
     }
     public struct GazeState : INetworkSerializable, IEquatable<GazeState>
     {
-        // Four-player admission cap means at most three outgoing targets. IDs may legitimately be zero.
+        // Six-player admission cap means at most five outgoing targets. IDs may legitimately be zero.
         public int TargetCount, OutgoingAllies, OutgoingEnemies;
-        public ulong Target0, Target1, Target2;
+        public ulong Target0, Target1, Target2, Target3, Target4;
         public int Allies, Enemies;
         public float Move, Work;
         public static GazeState Neutral => new GazeState { Move = 1, Work = 1 };
         public void NetworkSerialize<T>(BufferSerializer<T> s) where T : IReaderWriter
         {
             s.SerializeValue(ref TargetCount); s.SerializeValue(ref Target0); s.SerializeValue(ref Target1); s.SerializeValue(ref Target2);
+            s.SerializeValue(ref Target3); s.SerializeValue(ref Target4);
             s.SerializeValue(ref OutgoingAllies); s.SerializeValue(ref OutgoingEnemies);
             s.SerializeValue(ref Allies); s.SerializeValue(ref Enemies);
             s.SerializeValue(ref Move); s.SerializeValue(ref Work);
         }
-        public bool ContainsTarget(ulong id) => (TargetCount > 0 && Target0 == id) || (TargetCount > 1 && Target1 == id) || (TargetCount > 2 && Target2 == id);
+        public bool ContainsTarget(ulong id) => (TargetCount > 0 && Target0 == id) || (TargetCount > 1 && Target1 == id) || (TargetCount > 2 && Target2 == id) ||
+            (TargetCount > 3 && Target3 == id) || (TargetCount > 4 && Target4 == id);
         public bool AddTarget(ulong id, bool ally)
         {
-            if (TargetCount >= 3 || ContainsTarget(id)) return false;
-            if (TargetCount == 0) Target0 = id; else if (TargetCount == 1) Target1 = id; else Target2 = id;
+            if (TargetCount >= SessionRules.MaxCapacity - 1 || ContainsTarget(id)) return false;
+            if (TargetCount == 0) Target0 = id; else if (TargetCount == 1) Target1 = id; else if (TargetCount == 2) Target2 = id;
+            else if (TargetCount == 3) Target3 = id; else Target4 = id;
             TargetCount++; if (ally) OutgoingAllies++; else OutgoingEnemies++;
             return true;
         }
-        public bool Equals(GazeState other) => TargetCount == other.TargetCount && Target0 == other.Target0 && Target1 == other.Target1 && Target2 == other.Target2 &&
+        public bool Equals(GazeState other) => TargetCount == other.TargetCount && Target0 == other.Target0 && Target1 == other.Target1 && Target2 == other.Target2 && Target3 == other.Target3 && Target4 == other.Target4 &&
             OutgoingAllies == other.OutgoingAllies && OutgoingEnemies == other.OutgoingEnemies && Allies == other.Allies && Enemies == other.Enemies && Move == other.Move && Work == other.Work;
     }
 }

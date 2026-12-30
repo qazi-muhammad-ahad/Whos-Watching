@@ -131,8 +131,9 @@ namespace WhosWatching
                     if (i == 1) position = new Vector3(0,1.05f,-4);
                     if (i == 2) position = new Vector3(0,1.05f,-1);
                 }
-                if (stage != 9) players[i].TestTeleport(position+FixtureOffset);
                 players[i].Team.Value = i == 0 || (i == 1 && stage != 2) || stage == 1 ? TeamId.A : TeamId.B;
+                // TeamChanged respawns the player, so position the fixture last.
+                if (stage != 9) players[i].TestTeleport(position+FixtureOffset);
             }
         }
         bool Check(NetworkPlayer[] players, int stage)

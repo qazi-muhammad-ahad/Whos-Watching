@@ -9,6 +9,18 @@ namespace WhosWatching.Tests
     public sealed class TeamVariantTests
     {
         const string Root="Assets/_WhosWatching/Prefabs/TeamReady";
+        [Test] public void EveryBaseHasThreeDistinctPlayerSpawnSlots()
+        {
+            var points = new[] {
+                ArenaGameplay.TeamSpawnOffset(0, Vector3.right, Vector3.forward),
+                ArenaGameplay.TeamSpawnOffset(1, Vector3.right, Vector3.forward),
+                ArenaGameplay.TeamSpawnOffset(2, Vector3.right, Vector3.forward)
+            };
+            Assert.AreEqual(3, points.Distinct().Count());
+            Assert.Greater(Vector3.Distance(points[0], points[1]), 1f);
+            Assert.Greater(Vector3.Distance(points[0], points[2]), 1f);
+            Assert.Greater(Vector3.Distance(points[1], points[2]), 1f);
+        }
         [Test] public void EveryBaseHasTwoLinkedIndependentlyTintedVariants()
         {
             var paths=AssetDatabase.FindAssets("t:Prefab",new[]{Root}).Select(AssetDatabase.GUIDToAssetPath)
@@ -69,6 +81,14 @@ namespace WhosWatching.Tests
                 motion.SampleMotion(Mathf.PI*2,5); Assert.That(Vector3.Distance(first,visual.transform.localPosition),Is.LessThan(0.00001f));
             }
             finally { Object.DestroyImmediate(parent); }
+        }
+        [Test] public void ThreePlayerTeamsRequireThreeOnEachSide()
+        {
+            Assert.IsTrue(SessionRules.ValidTeamSize(3));
+            Assert.IsFalse(SessionRules.ValidTeamSize(4));
+            Assert.IsFalse(TeamLobby.BalancedWith(2, 3, 3));
+            Assert.IsTrue(TeamLobby.BalancedWith(3, 3, 3));
+            Assert.IsFalse(TeamLobby.BalancedWith(3, 3, 2));
         }
         [Test] public void TeamCapacityAndIdsAreBounded()
         {

@@ -7,6 +7,14 @@ namespace WhosWatching.Tests
     {
         [TestCase(0,true)] [TestCase(3,true)] [TestCase(4,false)] [TestCase(5,false)]
         public void CapacityCountsReservations(int occupied, bool allowed) => Assert.That(SessionRules.Reject(SessionRules.Payload, occupied, true) == null, Is.EqualTo(allowed));
+        [Test] public void SixSeatsIncludeReservations()
+        {
+            Assert.IsNull(SessionRules.Reject(SessionRules.Payload,5,true,6));
+            Assert.IsNotNull(SessionRules.Reject(SessionRules.Payload,6,true,6));
+            Assert.IsTrue(TeamLobby.HasTeamSpace(TeamId.A,2,3));
+            Assert.IsFalse(TeamLobby.HasTeamSpace(TeamId.B,3,3));
+            Assert.IsFalse(TeamLobby.HasTeamSpace(TeamId.B,0,4));
+        }
         [Test] public void InvalidPayloadsAndPhaseRejected()
         {
             Assert.That(SessionRules.Reject(null,0,true), Is.Not.Null);

@@ -85,12 +85,29 @@ namespace WhosWatching.Editor
             var obj = GameObject.CreatePrimitive(PrimitiveType.Cube); obj.name = name;
             obj.transform.position = position; obj.transform.localScale = scale;
         }
+        [MenuItem("Who's Watching/Build Standalone Windows (.exe)")]
         public static void Build()
+            => BuildWindows(BuildOptions.None);
+
+        [MenuItem("Who's Watching/Build Windows probes")]
+        public static void BuildProbes()
+            => BuildWindows(BuildOptions.Development);
+
+        static void BuildWindows(BuildOptions options)
         {
+            string path = options == BuildOptions.Development
+                ? "Builds/Development/WhosWatching.exe" : "Builds/Windows/WhosWatching.exe";
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
-                scenes = new[] { Root + "Scenes/Main.unity" }, locationPathName = "Builds/Windows/WhosWatching.exe",
-                target = BuildTarget.StandaloneWindows64, options = BuildOptions.Development });
-            if (report.summary.result != BuildResult.Succeeded) throw new System.Exception("Windows build failed: " + report.summary.result);
+                scenes = new[] { Root + "Scenes/Arena.unity" },
+                locationPathName = path,
+                target = BuildTarget.StandaloneWindows64,
+                options = options
+            });
+            if (report.summary.result != BuildResult.Succeeded)
+                throw new System.Exception("Windows build failed: " + report.summary.result);
+
+            Debug.Log($"[Who's Watching] Windows build succeeded at {path}");
+            if (!Application.isBatchMode && options == BuildOptions.None) EditorUtility.RevealInFinder(path);
         }
         public static void InstallGaze()
         {

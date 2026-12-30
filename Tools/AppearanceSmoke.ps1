@@ -1,4 +1,4 @@
-param([string]$Executable = (Join-Path $PSScriptRoot '../Builds/Windows/WhosWatching.exe'))
+param([string]$Executable = (Join-Path $PSScriptRoot '../Builds/Development/WhosWatching.exe'))
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $processes = @()

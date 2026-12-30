@@ -59,7 +59,10 @@ namespace WhosWatching.Tests
             Assert.That(state.OutgoingAllies,Is.EqualTo(1));
             Assert.That(state.OutgoingEnemies,Is.EqualTo(2));
             Assert.That(state.ContainsTarget(42),Is.True);
-            Assert.That(state.AddTarget(100,true),Is.False);
+            Assert.That(state.AddTarget(100,true),Is.True);
+            Assert.That(state.AddTarget(101,false),Is.True);
+            Assert.That(state.ContainsTarget(100) && state.ContainsTarget(101),Is.True);
+            Assert.That(state.AddTarget(102,false),Is.False);
         }
         [Test] public void StackingLimitsApplyAfterAllContributionsAndAreConfigurable()
         {

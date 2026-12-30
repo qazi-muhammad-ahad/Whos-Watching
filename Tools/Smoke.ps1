@@ -1,8 +1,8 @@
-param([ValidateSet(2,4)][int]$Players = 2)
+param([ValidateSet(2,4,6)][int]$Players = 2)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
-$exe = Join-Path $project 'Builds/Windows/WhosWatching.exe'
-if (!(Test-Path $exe)) { throw 'Build the Windows development player first using Tools/Unity.ps1 -Action Build.' }
+$exe = Join-Path $project 'Builds/Development/WhosWatching.exe'
+if (!(Test-Path $exe)) { throw 'Build the Windows development player first using Tools/Unity.ps1 -Action BuildProbes.' }
 $running = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 function Start-Probe([string]$name,[string]$role,[int]$seconds,[switch]$BadToken) {
     $log = Join-Path $project "Logs/$name.log"
@@ -18,7 +18,7 @@ try {
     Start-Sleep -Seconds 2
     for ($i=1; $i -lt $Players; $i++) { $probes += Start-Probe "Smoke${Players}-Client$i" 'client' 22 }
     Start-Sleep -Seconds 4
-    if ($Players -eq 4) { $probes += Start-Probe 'Smoke4-Rejected' 'reject' 10 }
+    if ($Players -ge 4) { $probes += Start-Probe "Smoke${Players}-Rejected" 'reject' 10 }
     $probes += Start-Probe "Smoke${Players}-BadToken" 'badtoken' 10 -BadToken
     foreach ($probe in $probes) {
         if (!$probe.Process.WaitForExit(45000)) { throw "Timed out: $($probe.Name)" }

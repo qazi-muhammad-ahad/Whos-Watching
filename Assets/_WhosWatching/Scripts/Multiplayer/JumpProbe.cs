@@ -12,7 +12,7 @@ namespace WhosWatching
         double began, stageAt, sendAt, deadline;
         int previous=-1,mask;
         float baseline,peak,ceilingPeak;
-        bool sawAir,sawAnimation;
+        bool sawAir,sawAnimation,waitingForPeer;
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Install()
         {
@@ -34,6 +34,12 @@ namespace WhosWatching
             if(now>deadline) { Finish(false); return; }
             var session=NetworkGameManager.Instance; var lobby=TeamLobby.Instance;
             var players=session.Gaze.Players.OrderBy(p=>p.OwnerClientId).ToArray();
+            // Keep stage 7 replicated until the client has evaluated its own mask and left.
+            if(waitingForPeer && players.Length==1 && players[0].IsOwner)
+            {
+                Finish(mask==127);
+                return;
+            }
             if(players.Length!=2 || !lobby || !lobby.IsSpawned) return;
             var local=players.FirstOrDefault(p=>p.IsOwner); if(!local) return;
             if(session.Network.IsServer)
@@ -46,7 +52,13 @@ namespace WhosWatching
             {
                 previous=stage; stageAt=now;
                 if(stage==0) local.SetReadyRpc(true);
-                if(stage==1 && session.Network.IsServer) lobby.StartGame();
+                if(stage==1 && session.Network.IsServer)
+                {
+                    lobby.StartGame();
+                    // StartGame respawns both players at their bases, outside the test ceiling.
+                    for(int i=0;i<players.Length;i++)
+                        players[i].TestTeleport(new Vector3(48+i*4,1.05f,50));
+                }
                 if(stage==2 || stage==4) local.JumpRpc();
                 if(stage==3)
                 {
@@ -81,7 +93,11 @@ namespace WhosWatching
                 _=>false
             };
             if(valid) mask|=1<<stage;
-            if(stage==7) Finish(mask==127);
+            if(stage==7)
+            {
+                if(session.Network.IsServer) waitingForPeer=true;
+                else Finish(mask==127);
+            }
         }
         void Finish(bool passed)
         {

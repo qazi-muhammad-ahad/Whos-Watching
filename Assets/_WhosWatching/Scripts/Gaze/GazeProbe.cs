@@ -19,6 +19,7 @@ namespace WhosWatching
         NetworkPlayer finishTarget;
         float movementStart;
         int movementMask;
+        static readonly Vector3 FixtureOffset = new(100,0,0);
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Install()
         {
@@ -30,6 +31,9 @@ namespace WhosWatching
         }
         void Start()
         {
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            floor.transform.position = FixtureOffset + Vector3.down * 0.5f;
+            floor.transform.localScale = new Vector3(40,1,40);
             deadline = Time.realtimeSinceStartupAsDouble + 50;
             NetworkGameManager.Instance.StartSession(role == "host");
         }
@@ -62,12 +66,24 @@ namespace WhosWatching
                     session.Gaze.ResetEffects();
                     for (int i=0; i<players.Length; i++)
                     {
-                        players[i].TestTeleport(new[] {new Vector3(-3,1.05f,0),new Vector3(-3,1.05f,-5),new Vector3(-7,1.05f,0),new Vector3(-3,1.05f,5)}[i]);
                         var team = next == 2 || next == 9 || (next == 7 && i>1) ? TeamId.B : TeamId.A;
                         players[i].Team.Value = i == 0 ? TeamId.A : team;
+                        // TeamChanged respawns the player, so position the fixture last.
+                        players[i].TestTeleport(FixtureOffset + new[] {new Vector3(-3,1.05f,0),new Vector3(-3,1.05f,-5),new Vector3(-7,1.05f,0),new Vector3(-3,1.05f,5)}[i]);
                     }
                     if (!wall) { wall = GameObject.CreatePrimitive(PrimitiveType.Cube); wall.name = "Probe wall"; wall.transform.position = new Vector3(-3,1.5f,-2.5f); wall.transform.localScale = new Vector3(2,3,0.3f); }
+                    wall.transform.position = FixtureOffset + new Vector3(-3,1.5f,-2.5f);
                     wall.SetActive(next == 3);
+                    if (next == 1)
+                    {
+                        // Exercise actual Arena work instead of the old free-work harness.
+                        var arena = ArenaGameplay.Instance;
+                        var station = new GameObject("Gaze placement fixture").transform;
+                        station.position = FixtureOffset + new Vector3(-3,0,1.5f);
+                        arena.Checkpoints[0] = station;
+                        arena.CrateHomes[0] = station.position;
+                        arena.ResetRound();
+                    }
                 }
             }
             int stage = target.ProbeStage.Value;
@@ -90,7 +106,9 @@ namespace WhosWatching
                 float pitch = Mathf.DeltaAngle(0,rotation.x);
                 if (!observer || stage == 4) { rotation.y = 0; pitch = -80; }
                 var motion = local == target && stage >= 8 && now-stageStart >= 0.6 && now-stageStart < 1.1 ? Vector2.up : Vector2.zero;
-                if (stage != 6 || !observer) local.SendTestInput(motion,rotation.y,pitch,enabled,local==target);
+                if (!observer && stage == 1) pitch = 35;
+                if (stage != 6 || !observer) local.SendTestInput(motion,rotation.y,pitch,enabled,local==target && stage==1);
+                if (!observer && stage == 1 && local.IsServer) ArenaGameplay.Instance.Pickup(local);
             }
             if (now-stageStart < 0.5) movementStart = target.transform.position.z;
             if (now-stageStart < 2) return;

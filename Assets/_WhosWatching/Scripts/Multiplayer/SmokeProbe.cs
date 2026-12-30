@@ -43,7 +43,9 @@ namespace WhosWatching
             double elapsed = Time.realtimeSinceStartupAsDouble - start;
             var manager = NetworkManager.Singleton;
             var player = manager.LocalClient?.PlayerObject?.GetComponent<NetworkPlayer>();
-            if (NetworkGameManager.Instance.Gaze.Players.Count == expected) sawPopulation = true;
+            var lobby = TeamLobby.Instance;
+            if (expected == 6 && role == "host" && lobby && lobby.InLobby && lobby.TeamSize.Value != 3) lobby.SelectSize(3);
+            if (NetworkGameManager.Instance.Gaze.Players.Count == expected && (expected < 4 || (lobby && lobby.Balanced))) sawPopulation = true;
             if (player != null && elapsed >= next)
             {
                 next = elapsed + 0.05;

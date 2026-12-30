@@ -1,7 +1,7 @@
 param([ValidateSet(2,4)][int]$Players = 2)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
-$exe = Join-Path $project 'Builds/Windows/WhosWatching.exe'
+$exe = Join-Path $project 'Builds/Development/WhosWatching.exe'
 $running = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 $probes = @()
 try {

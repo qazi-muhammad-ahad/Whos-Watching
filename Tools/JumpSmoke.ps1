@@ -5,7 +5,7 @@ try {
     for ($i=0; $i -lt 2; $i++) {
         $role = if ($i -eq 0) { 'host' } else { 'client' }
         $log = Join-Path $project "Logs/Jump-$i.log"
-        $running += Start-Process -FilePath (Join-Path $project 'Builds/Windows/WhosWatching.exe') -ArgumentList @('-batchmode','-nographics','-wwJump',$role,'-logFile',('"'+$log+'"')) -WindowStyle Hidden -PassThru
+        $running += Start-Process -FilePath (Join-Path $project 'Builds/Development/WhosWatching.exe') -ArgumentList @('-batchmode','-nographics','-wwJump',$role,'-logFile',('"'+$log+'"')) -WindowStyle Hidden -PassThru
         Start-Sleep -Seconds 2
     }
     foreach ($process in $running) { if (-not $process.WaitForExit(60000)) { throw 'Jump acceptance timeout.' } }

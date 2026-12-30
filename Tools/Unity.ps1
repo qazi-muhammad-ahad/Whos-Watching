@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$UnityEditor,
-    [ValidateSet('Test','Build')][string]$Action = 'Test'
+    [ValidateSet('Test','Build','BuildProbes')][string]$Action = 'Test'
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
@@ -9,7 +9,7 @@ $arguments = @('-batchmode','-nographics','-projectPath', ('"' + $project + '"')
 if ($Action -eq 'Test') {
     $arguments += @('-runTests','-testPlatform','EditMode','-testResults', ('"' + (Join-Path $project 'Logs/EditMode.xml') + '"'))
 } else {
-    $arguments += @('-quit','-executeMethod','WhosWatching.Editor.ProjectSetup.Build')
+    $arguments += @('-quit','-executeMethod',"WhosWatching.Editor.ProjectSetup.$Action")
 }
 $arguments += @('-logFile', ('"' + (Join-Path $project "Logs/$Action.log") + '"'))
 $process = Start-Process -FilePath $UnityEditor -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
